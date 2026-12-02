@@ -14,10 +14,14 @@ def send_msg(text):
 
 def get_gold_price():
     try:
-        r = requests.get("https://api.goldprice.org/v1/latest/price/XAU/USD", timeout=10)
+        url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=15m&range=1d"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        r = requests.get(url, headers=headers, timeout=10)
         data = r.json()
-        return float(data['price'])
-    except:
+        price = data['chart']['result'][0]['meta']['regularMarketPrice']
+        return float(price)
+    except Exception as e:
+        print(e)
         return None
 
 def check_trading():
