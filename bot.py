@@ -9,21 +9,15 @@ TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID = None
 
-OANDA_TOKEN = "PUT_YOUR_OANDA_TOKEN_HERE"
-OANDA_ACCOUNT = "PUT_YOUR_ACCOUNT_ID_HERE"
-
 def send_msg(text):
     if CHAT_ID:
         requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": text})
 
 def get_gold_price():
     try:
-        headers = {"Authorization": f"Bearer {OANDA_TOKEN}"}
-        url = "https://api-fxpractice.oanda.com/v3/instruments/XAU_USD/pricing"
-        r = requests.get(url, headers=headers, timeout=10)
+        r = requests.get("https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT", timeout=10)
         data = r.json()
-        price = float(data['prices'][0]['closeoutBid'])
-        return price
+        return float(data['price'])
     except Exception as e:
         print(e)
         return None
