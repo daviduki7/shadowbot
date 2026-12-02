@@ -120,7 +120,7 @@ def check_trading():
                 send_msg(f"Trend: WAIT - Price: {price:.2f}\n1H Trend not clear, waiting...")
         except Exception as e:
             print(e)
-        time.sleep(900)
+        time.sleep(300)
 
 @app.route('/')
 def home():
