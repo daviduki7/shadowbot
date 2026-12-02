@@ -16,10 +16,23 @@ def send_msg(text):
 def get_gold_price():
     try:
         r = requests.get("https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT", timeout=10)
-        data = r.json()
-        return float(data['price'])
-    except Exception as e:
-        print(e)
+        return float(r.json()['price'])
+    except:
+        pass
+    try:
+        r = requests.get("https://api.coingecko.com/api/v3/simple/price?ids=pax-gold&vs_currencies=usd", timeout=10)
+        return float(r.json()['pax-gold']['usd'])
+    except:
+        pass
+    try:
+        r = requests.get("https://api.metals.live/v1/spot/gold", timeout=10)
+        return float(r.json()[0]['price'])
+    except:
+        pass
+    try:
+        r = requests.get("https://api.goldprice.org/v1/latest/price/XAU/USD", timeout=10)
+        return float(r.json()['price'])
+    except:
         return None
 
 def check_trading():
