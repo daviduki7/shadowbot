@@ -5,11 +5,24 @@ import time
 import os
 import yfinance as yf
 import pandas as pd
+import json
 
 app = Flask(__name__)
 TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID = None
+TRACKER_FILE = "tracker.json"
+
+def load_tracker():
+    try:
+        with open(TRACKER_FILE, "r") as f:
+            return json.load(f)
+    except:
+        return {"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []}
+
+def save_tracker(data):
+    with open(TRACKER_FILE, "w") as f:
+        json.dump(data, f)
 
 def send_msg(text):
     if CHAT_ID:
@@ -88,11 +101,11 @@ def check_trading():
                     if trend == "BUY":
                         sl = sl_price - 1
                         tp = price2 + (price2 - sl) * 2.5
-                        send_msg(f"BUY SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend + 15M/5M Pullback to 8/13 EMA!")
+                        send_msg(f"BUY SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend + 15M/5M Pullback to 8/13 EMA!\n\nAfter trade, send /win or /loss to track win rate!")
                     else:
                         sl = sl_price + 1
                         tp = price2 - (sl - price2) * 2.5
-                        send_msg(f"SELL SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend + 15M/5M Pullback to 8/13 EMA!")
+                        send_msg(f"SELL SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend + 15M/5M Pullback to 8/13 EMA!\n\nAfter trade, send /win or /loss to track win rate!")
                 else:
                     send_msg(f"Trend: {trend} - Price: {price:.2f} - No entry yet, waiting for pullback to 8/13 EMA...")
             else:
@@ -112,14 +125,41 @@ def webhook():
     if data and 'message' in data:
         CHAT_ID = data['message']['chat']['id']
         text = data['message'].get('text', '')
+        tracker = load_tracker()
         if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD! I go check your strategy every 15min: 1H EMA5/8/13 + MACD, 15M/5M pullback!"
+            reply = "Hello! I am Shadowbot XAUUSD! I go check your strategy every 15min: 1H EMA5/8/13 + MACD, 15M/5M pullback!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/reset - Reset tracker"
         elif text == '/status':
             trend, price = check_trend()
             if price:
                 reply = f"XAUUSD Price now: {price:.2f} - Trend: {trend}"
             else:
                 reply = "Price no show now, but bot dey work!"
+        elif text == '/win':
+            tracker["wins"] += 1
+            tracker["total_pnl_r"] += 2.5
+            tracker["trades"].append("WIN")
+            save_tracker(tracker)
+            total = tracker["wins"] + tracker["losses"]
+            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
+            reply = f"WIN recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R"
+        elif text == '/loss':
+            tracker["losses"] += 1
+            tracker["total_pnl_r"] -= 1
+            tracker["trades"].append("LOSS")
+            save_tracker(tracker)
+            total = tracker["wins"] + tracker["losses"]
+            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
+            reply = f"LOSS recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R"
+        elif text == '/winrate':
+            total = tracker["wins"] + tracker["losses"]
+            if total == 0:
+                reply = "No trades yet! Wait for signal, then send /win or /loss after trade!"
+            else:
+                win_rate = tracker["wins"] / total * 100
+                reply = f"Win Rate Tracker\nWins: {tracker['wins']}\nLosses: {tracker['losses']}\nTotal Trades: {total}\nWin Rate: {win_rate:.1f}%\nTotal PnL: {tracker['total_pnl_r']:.1f}R\n\nBreakeven need 28.6% - You {'dey profitable!' if win_rate > 28.6 else 'need more wins!'}"
+        elif text == '/reset':
+            save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
+            reply = "Tracker don reset! Start fresh!"
         else:
             reply = f"You said: {text}"
         requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply})
