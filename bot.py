@@ -135,7 +135,7 @@ def webhook():
         text = data['message'].get('text', '')
         tracker = load_tracker()
         if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD! I go check your strategy every 15min: 1H EMA5/8/13 + MACD, then 15M/5M pullback to 8/13 EMA!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/reset - Reset tracker"
+            reply = "Hello! I am Shadowbot XAUUSD! I go check your strategy every 5min: 1H EMA5/8/13 + MACD, then 15M/5M pullback to 8/13 EMA!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/reset - Reset tracker"
         elif text == '/status':
             trend, price = check_1h_trend()
             if price:
