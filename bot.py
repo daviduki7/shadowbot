@@ -8,15 +8,22 @@ TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID = None
 
+# OANDA - PUT YOUR OWN HERE
+OANDA_TOKEN = "PUT_YOUR_OANDA_TOKEN_HERE"
+OANDA_ACCOUNT = "PUT_YOUR_ACCOUNT_ID_HERE"
+
 def send_msg(text):
     if CHAT_ID:
         requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": text})
 
 def get_gold_price():
     try:
-        r = requests.get("https://api.coingecko.com/api/v3/simple/price?ids=pax-gold&vs_currencies=usd", timeout=10)
+        headers = {"Authorization": f"Bearer {OANDA_TOKEN}"}
+        url = "https://api-fxpractice.oanda.com/v3/instruments/XAU_USD/pricing"
+        r = requests.get(url, headers=headers, timeout=10)
         data = r.json()
-        return float(data['pax-gold']['usd'])
+        price = float(data['prices'][0]['closeoutBid'])
+        return price
     except Exception as e:
         print(e)
         return None
@@ -59,4 +66,4 @@ def webhook():
 
 if __name__ == '__main__':
     threading.Thread(target=check_trading, daemon=True).start()
-    app.run(host='0.0.0.0', port=10000)q
+    app.run(host='0.0.0.0', port=10000)
