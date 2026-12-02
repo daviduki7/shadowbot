@@ -2,13 +2,13 @@ from flask import Flask, request
 import requests
 import threading
 import time
+import os
 
 app = Flask(__name__)
 TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID = None
 
-# OANDA - PUT YOUR OWN HERE
 OANDA_TOKEN = "PUT_YOUR_OANDA_TOKEN_HERE"
 OANDA_ACCOUNT = "PUT_YOUR_ACCOUNT_ID_HERE"
 
@@ -66,4 +66,5 @@ def webhook():
 
 if __name__ == '__main__':
     threading.Thread(target=check_trading, daemon=True).start()
-    app.run(host='0.0.0.0', port=10000)
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host='0.0.0.0', port=port)
