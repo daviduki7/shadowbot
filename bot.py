@@ -17,13 +17,17 @@ def send_msg(text):
 
 def get_data(interval, period="5d"):
     try:
-        df = yf.download("GC=F", interval=interval, period=period, progress=False)
+        df = yf.download("GC=F", interval=interval, period=period, progress=False, auto_adjust=True)
         if df.empty:
             return None
         df = df.reset_index()
-        df.columns = [c.lower() if isinstance(c, str) else c for c in df.columns]
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = [c[0].lower() if isinstance(c, tuple) else str(c).lower() for c in df.columns]
+        else:
+            df.columns = [str(c).lower() for c in df.columns]
         return df
-    except:
+    except Exception as e:
+        print(e)
         return None
 
 def calculate_ema(df, period):
