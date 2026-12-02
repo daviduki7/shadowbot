@@ -14,9 +14,9 @@ def send_msg(text):
 
 def get_gold_price():
     try:
-        r = requests.get("https://api.binance.com/api/v3/ticker/price?symbol=PAXGUSDT", timeout=10)
+        r = requests.get("https://api.coingecko.com/api/v3/simple/price?ids=pax-gold&vs_currencies=usd", timeout=10)
         data = r.json()
-        return float(data['price'])
+        return float(data['pax-gold']['usd'])
     except Exception as e:
         print(e)
         return None
@@ -59,4 +59,4 @@ def webhook():
 
 if __name__ == '__main__':
     threading.Thread(target=check_trading, daemon=True).start()
-    app.run(host='0.0.0.0', port=10000)
+    app.run(host='0.0.0.0', port=10000)q
