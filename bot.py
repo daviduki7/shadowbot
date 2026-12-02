@@ -14,16 +14,12 @@ def send_msg(text):
 
 def get_gold_price():
     try:
-        r = requests.get("https://api.metals.live/v1/spot/gold", timeout=10)
+        r = requests.get("https://api.binance.com/api/v3/ticker/price?symbol=PAXGUSDT", timeout=10)
         data = r.json()
-        return float(data[0]['price'])
+        return float(data['price'])
     except Exception as e:
         print(e)
-        try:
-            r2 = requests.get("https://api.goldprice.org/v1/latest/price/XAU/USD", timeout=10)
-            return float(r2.json()['price'])
-        except:
-            return None
+        return None
 
 def check_trading():
     while True:
