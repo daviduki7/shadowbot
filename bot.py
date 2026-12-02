@@ -8,6 +8,7 @@ app = Flask(__name__)
 TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID = None
+last_price = None
 
 def send_msg(text):
     if CHAT_ID:
@@ -27,11 +28,20 @@ def get_gold_price():
             return None
 
 def check_trading():
+    global last_price
     while True:
         try:
             price = get_gold_price()
             if price:
-                send_msg(f"Bot checking XAUUSD - Price: {price:.2f} - Bot dey work!")
+                if last_price is None:
+                    send_msg(f"XAUUSD Price: {price:.2f} - Bot dey monitor!")
+                elif price > last_price + 5:
+                    send_msg(f"BUY SIGNAL! XAUUSD don rise! Price: {price:.2f} - Previous: {last_price:.2f}")
+                elif price < last_price - 5:
+                    send_msg(f"SELL SIGNAL! XAUUSD don fall! Price: {price:.2f} - Previous: {last_price:.2f}")
+                else:
+                    send_msg(f"XAUUSD Price: {price:.2f} - No signal yet, still watching!")
+                last_price = price
             else:
                 send_msg("Bot checking XAUUSD - Price no show, but bot dey work!")
         except Exception as e:
@@ -50,7 +60,7 @@ def webhook():
         CHAT_ID = data['message']['chat']['id']
         text = data['message'].get('text', '')
         if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD! I go check Gold every 15min!"
+            reply = "Hello! I am Shadowbot XAUUSD! I go check Gold every 15min and send BUY/SELL signal!"
         elif text == '/status':
             price = get_gold_price()
             if price:
