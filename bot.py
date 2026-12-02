@@ -2,8 +2,6 @@ from flask import Flask, request
 import requests
 import threading
 import time
-import yfinance as yf
-import pandas as pd
 
 app = Flask(__name__)
 TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
@@ -14,46 +12,22 @@ def send_msg(text):
     if CHAT_ID:
         requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": text})
 
+def get_gold_price():
+    try:
+        r = requests.get("https://api.goldprice.org/v1/latest/price/XAU/USD", timeout=10)
+        data = r.json()
+        return float(data['price'])
+    except:
+        return None
+
 def check_trading():
-    global CHAT_ID
     while True:
         try:
-            daily = yf.download("GC=F", period="60d", interval="1d", progress=False)
-            h1 = yf.download("GC=F", period="5d", interval="1h", progress=False)
-            m15 = yf.download("GC=F", period="2d", interval="15m", progress=False)
-            if daily.empty or h1.empty or m15.empty:
-                time.sleep(900)
-                continue
-            daily['EMA50'] = daily['Close'].ewm(span=50, adjust=False).mean()
-            last_daily = daily.iloc[-1]
-            bias = "BUY" if last_daily['Close'] > last_daily['EMA50'] else "SELL"
-            last_high = h1['High'].iloc[-20:-1].max()
-            last_low = h1['Low'].iloc[-20:-1].min()
-            current_h1 = h1.iloc[-1]['Close']
-            choch = False
-            if bias == "BUY" and current_h1 > last_high:
-                choch = True
-            if bias == "SELL" and current_h1 < last_low:
-                choch = True
-            m15['EMA9'] = m15['Close'].ewm(span=9, adjust=False).mean()
-            m15['EMA21'] = m15['Close'].ewm(span=21, adjust=False).mean()
-            last = m15.iloc[-1]
-            prev = m15.iloc[-2]
-            entry = False
-            if bias == "BUY":
-                if prev['EMA9'] < prev['EMA21'] and last['EMA9'] > last['EMA21'] and last['Close'] > last['EMA21']:
-                    entry = True
+            price = get_gold_price()
+            if price:
+                send_msg(f"Bot checking XAUUSD - Price: {price:.2f} - Bot dey work!")
             else:
-                if prev['EMA9'] > prev['EMA21'] and last['EMA9'] < last['EMA21'] and last['Close'] < last['EMA21']:
-                    entry = True
-            price = float(last['Close'])
-            if entry and choch:
-                sl = price - 10 if bias == "BUY" else price + 10
-                tp = price + 20 if bias == "BUY" else price - 20
-                msg = f"XAUUSD SIGNAL - {bias} - Price: {price:.2f} - SL: {sl:.2f} - TP: {tp:.2f}"
-                send_msg(msg)
-            elif CHAT_ID:
-                send_msg(f"Bot checking XAUUSD - Bias: {bias} - Price: {price:.2f} - CHOCH: {choch} - Entry: {entry}")
+                send_msg("Bot checking XAUUSD - Price no show, but bot dey work!")
         except Exception as e:
             print(e)
         time.sleep(900)
@@ -70,10 +44,13 @@ def webhook():
         CHAT_ID = data['message']['chat']['id']
         text = data['message'].get('text', '')
         if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD! I go check Gold every 15min and send you signal!"
+            reply = "Hello! I am Shadowbot XAUUSD! I go check Gold every 15min!"
         elif text == '/status':
-            reply = "Checking XAUUSD now... wait 15 seconds!"
-            threading.Thread(target=check_trading, daemon=True).start()
+            price = get_gold_price()
+            if price:
+                reply = f"XAUUSD Price now: {price:.2f}"
+            else:
+                reply = "Price no show now, but bot dey work!"
         else:
             reply = f"You said: {text}"
         requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply})
