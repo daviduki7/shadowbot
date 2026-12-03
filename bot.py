@@ -5,7 +5,7 @@ import time
 import os
 import json
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timezone
 
 app = Flask(__name__)
 TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
@@ -124,36 +124,65 @@ def calculate_macd(df):
     signal_line = macd_line.ewm(span=9, adjust=False).mean()
     return macd_line, signal_line
 
+def calculate_rsi(series, period=14):
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    rs = gain / loss
+    rsi = 100 - (100 / (1 + rs))
+    return rsi
+
+def calculate_atr(df, period=14):
+    high_low = df['high'] - df['low']
+    high_close = abs(df['high'] - df['close'].shift())
+    low_close = abs(df['low'] - df['close'].shift())
+    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+    atr = tr.rolling(window=period).mean()
+    return atr
+
+def is_trading_session():
+    now_utc = datetime.now(timezone.utc)
+    hour = now_utc.hour
+    if 7 <= hour < 22:
+        return True
+    return False
+
 def check_1h_trend():
     df_1h = get_data("1h", 100)
     if df_1h is None:
-        return "WAIT", get_live_price()
+        return "WAIT", get_live_price(), None, None
     df_1h['ema5'] = calculate_ema(df_1h['close'], 5)
     df_1h['ema8'] = calculate_ema(df_1h['close'], 8)
     df_1h['ema13'] = calculate_ema(df_1h['close'], 13)
     macd, signal = calculate_macd(df_1h)
     df_1h['macd'] = macd
     df_1h['signal'] = signal
+    df_1h['rsi'] = calculate_rsi(df_1h['close'], 14)
+    df_1h['atr'] = calculate_atr(df_1h, 14)
     last = df_1h.iloc[-1]
     price = get_live_price() or float(last['close'])
-    bullish = last['ema5'] > last['ema8'] > last['ema13'] and last['macd'] > last['signal']
-    bearish = last['ema5'] < last['ema8'] < last['ema13'] and last['macd'] < last['signal']
+    rsi = float(last['rsi']) if pd.notna(last['rsi']) else 50
+    atr = float(last['atr']) if pd.notna(last['atr']) else 2.0
+    bullish = last['ema5'] > last['ema8'] > last['ema13'] and last['macd'] > last['signal'] and rsi > 50 and rsi < 70
+    bearish = last['ema5'] < last['ema8'] < last['ema13'] and last['macd'] < last['signal'] and rsi < 50 and rsi > 30
     if bullish:
-        return "BUY", price
+        return "BUY", price, rsi, atr
     elif bearish:
-        return "SELL", price
+        return "SELL", price, rsi, atr
     else:
-        return "WAIT", price
+        return "WAIT", price, rsi, atr
 
 def check_pullback(trend):
     df_15m = get_data("15m", 100)
     df_5m = get_data("5m", 100)
     if df_15m is None or df_5m is None:
-        return False, None, None, None
+        return False, None, None, None, None
     for df in [df_15m, df_5m]:
         df['ema5'] = calculate_ema(df['close'], 5)
         df['ema8'] = calculate_ema(df['close'], 8)
         df['ema13'] = calculate_ema(df['close'], 13)
+        df['rsi'] = calculate_rsi(df['close'], 14)
+        df['atr'] = calculate_atr(df, 14)
     last_15m = df_15m.iloc[-1]
     last_5m = df_5m.iloc[-1]
     price = get_live_price() or float(last_5m['close'])
@@ -161,16 +190,20 @@ def check_pullback(trend):
     ema13_15m = float(last_15m['ema13'])
     ema8_5m = float(last_5m['ema8'])
     ema13_5m = float(last_5m['ema13'])
+    rsi_15m = float(last_15m['rsi']) if pd.notna(last_15m['rsi']) else 50
+    atr = float(last_5m['atr']) if pd.notna(last_5m['atr']) else 2.0
     ai = load_ai()
     tighten = ai.get("learned", {}).get("tighten", False)
     distance = 1.5 if tighten else 2.0
     if trend == "BUY":
         if abs(price - ema8_15m) < distance or abs(price - ema13_15m) < distance or abs(price - ema8_5m) < distance or abs(price - ema13_5m) < distance:
-            return True, ema13_15m, price, "15M/5M Pullback to 8/13 EMA"
+            if rsi_15m > 50:
+                return True, ema13_15m, price, "15M/5M Pullback + RSI OK", atr
     elif trend == "SELL":
         if abs(price - ema8_15m) < distance or abs(price - ema13_15m) < distance or abs(price - ema8_5m) < distance or abs(price - ema13_5m) < distance:
-            return True, ema13_15m, price, "15M/5M Pullback to 8/13 EMA"
-    return False, ema13_15m, price, "No pullback yet"
+            if rsi_15m < 50:
+                return True, ema13_15m, price, "15M/5M Pullback + RSI OK", atr
+    return False, ema13_15m, price, "No pullback yet", atr
 
 def record_signal(trend, price):
     ai = load_ai()
@@ -212,33 +245,40 @@ def check_trading():
                 print("Bot stopped, skipping")
                 time.sleep(300)
                 continue
-            trend, price = check_1h_trend()
+            if not is_trading_session():
+                print("Outside London/NY session, skipping")
+                time.sleep(300)
+                continue
+            trend, price, rsi, atr = check_1h_trend()
             if price is None:
                 print("Price None, skipping")
                 time.sleep(300)
                 continue
             signal_only = settings.get("signal_only", False)
             if trend in ["BUY", "SELL"]:
-                entry, sl_price, price2, reason = check_pullback(trend)
+                entry, sl_price, price2, reason, atr2 = check_pullback(trend)
                 if entry:
                     record_signal(trend, price2)
+                    atr_val = atr2 if atr2 else 2.0
+                    sl_dist = atr_val * 1.5
+                    tp_dist = sl_dist * 2.5
                     if trend == "BUY":
-                        sl = sl_price - 1
-                        tp = price2 + (price2 - sl) * 2.5
-                        msg = f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!"
+                        sl = price2 - sl_dist
+                        tp = price2 + tp_dist
+                        msg = f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!"
                         send_msg(msg)
                     else:
-                        sl = sl_price + 1
-                        tp = price2 - (sl - price2) * 2.5
-                        msg = f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!"
+                        sl = price2 + sl_dist
+                        tp = price2 - tp_dist
+                        msg = f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!"
                         send_msg(msg)
                 else:
                     if not signal_only:
-                        msg = f"Trend: {trend} - Price: {price:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M..."
+                        msg = f"Trend: {trend} - Price: {price:.2f} RSI: {rsi:.1f} ATR: {atr:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M..."
                         send_msg(msg)
             else:
                 if not signal_only:
-                    msg = f"Trend: WAIT - Price: {price:.2f}\n1H Trend not clear, waiting..."
+                    msg = f"Trend: WAIT - Price: {price:.2f} RSI: {rsi:.1f}\n1H Trend not clear, waiting..."
                     send_msg(msg)
         except Exception as e:
             print(f"check_trading error: {e}")
@@ -260,11 +300,12 @@ def webhook():
         text = data['message'].get('text', '')
         tracker = load_tracker()
         if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: 1H EMA 5/8/13 + MACD, then 15M/5M pullback to 8/13 EMA!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/learn - AI learning\n/history - Last signals\n/stop - Stop checking\n/startcheck - Start checking again\n/signalonly - Only send BUY/SELL\n/all - Send everything\n/reset - Reset tracker"
+            reply = "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: 1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback to 8/13 EMA + ATR SL/TP + London/NY session!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/learn - AI learning\n/history - Last signals\n/stop - Stop checking\n/startcheck - Start checking again\n/signalonly - Only send BUY/SELL\n/all - Send everything\n/reset - Reset tracker"
         elif text == '/status':
-            trend, price = check_1h_trend()
+            trend, price, rsi, atr = check_1h_trend()
+            session = "London/NY Open" if is_trading_session() else "Outside Session"
             if price:
-                reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
+                reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi:.1f} ATR: {atr:.2f}\nSession: {session}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
             else:
                 reply = "Price is not available at the moment, but the bot is working! Please try again in 1 minute!"
         elif text == '/win':
