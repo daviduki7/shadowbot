@@ -170,46 +170,4 @@ def check_pullback(trend):
     elif trend == "SELL":
         if abs(price - ema8_15m) < distance or abs(price - ema13_15m) < distance or abs(price - ema8_5m) < distance or abs(price - ema13_5m) < distance:
             return True, ema13_15m, price, "15M/5M Pullback to 8/13 EMA"
-    return False, ema13_15m, price, "No pullback yet"
-
-def record_signal(trend, price):
-    ai = load_ai()
-    ai["signals"].append({"trend": trend, "price": price, "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "result": "PENDING"})
-    if len(ai["signals"]) > 200:
-        ai["signals"] = ai["signals"][-200:]
-    save_ai(ai)
-
-def update_ai_learning(result):
-    ai = load_ai()
-    tracker = load_tracker()
-    signals = ai["signals"]
-    for s in reversed(signals):
-        if s["result"] == "PENDING":
-            s["result"] = result
-            break
-    buy_trades = [s for s in signals if s["trend"] == "BUY" and s["result"] != "PENDING"]
-    sell_trades = [s for s in signals if s["trend"] == "SELL" and s["result"] != "PENDING"]
-    buy_wins = len([s for s in buy_trades if s["result"] == "WIN"])
-    sell_wins = len([s for s in sell_trades if s["result"] == "WIN"])
-    buy_wr = (buy_wins / len(buy_trades) * 100) if buy_trades else 0
-    sell_wr = (sell_wins / len(sell_trades) * 100) if sell_trades else 0
-    streak = 0
-    for t in reversed(tracker["trades"][-10:]):
-        if t == "LOSS":
-            streak += 1
-        else:
-            break
-    tighten = streak >= 3
-    ai["learned"] = {"buy_winrate": buy_wr, "sell_winrate": sell_wr, "streak_loss": streak, "tighten": tighten}
-    save_ai(ai)
-    return ai["learned"]
-
-def check_trading():
-    while True:
-        try:
-            settings = load_settings()
-            if not settings.get("running", True):
-                print("Bot stopped, skipping")
-                time.sleep(300)
-                continue
-            trend, price = check
+    return False, ema13_15m, price, "
