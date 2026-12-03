@@ -3,6 +3,7 @@ import requests
 import threading
 import time
 import os
+import yfinance as yf
 import pandas as pd
 import json
 
@@ -48,28 +49,16 @@ def send_msg(text):
         except Exception as e:
             print(f"Send failed: {e}")
 
-# NEW: XAUUSD CFD via Binance PAXGUSDT - no API key needed, matches Exness/Deriv!
 def get_data(interval, period="5d"):
     try:
-        # Map intervals to Binance
-        interval_map = {"1h": "1h", "15m": "15m", "5m": "5m"}
-        bin_interval = interval_map.get(interval, "1h")
-        # Binance klines API - PAXGUSDT = Gold CFD style
-        url = f"https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval={bin_interval}&limit=500"
-        resp = requests.get(url, timeout=10)
-        data = resp.json()
-        if not data or isinstance(data, dict):
-            print(f"Binance failed: {data}")
+        df = yf.download("GC=F", interval=interval, period=period, progress=False, auto_adjust=True)
+        if df.empty:
             return None
-        # Convert to DataFrame like yfinance format
-        df = pd.DataFrame(data, columns=["open_time","open","high","low","close","volume","close_time","quote_volume","trades","taker_buy_base","taker_buy_quote","ignore"])
-        df["close"] = df["close"].astype(float)
-        df["open"] = df["open"].astype(float)
-        df["high"] = df["high"].astype(float)
-        df["low"] = df["low"].astype(float)
-        df["volume"] = df["volume"].astype(float)
-        df = df[["open","high","low","close","volume"]]
-        df.columns = ["open","high","low","close","volume"]
+        df = df.reset_index()
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = [c[0].lower() if isinstance(c, tuple) else str(c).lower() for c in df.columns]
+        else:
+            df.columns = [str(c).lower() for c in df.columns]
         return df
     except Exception as e:
         print(f"get_data failed {interval}: {e}")
@@ -144,11 +133,11 @@ def check_trading():
                     if trend == "BUY":
                         sl = sl_price - 1
                         tp = price2 + (price2 - sl) * 2.5
-                        send_msg(f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!")
+                        send_msg(f"BUY SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!")
                     else:
                         sl = sl_price + 1
                         tp = price2 - (sl - price2) * 2.5
-                        send_msg(f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!")
+                        send_msg(f"SELL SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!")
                 else:
                     send_msg(f"Trend: {trend} - Price: {price:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M...")
             else:
@@ -159,7 +148,7 @@ def check_trading():
 
 @app.route('/')
 def home():
-    return "Bot is alive! Shadowbot XAUUSD CFD trading bot running!"
+    return "Bot is alive! Shadowbot XAUUSD trading bot running!"
 
 @app.route('/webhook', methods=['POST'])
 def webhook():
@@ -168,4 +157,53 @@ def webhook():
     if data and 'message' in data:
         new_chat_id = data['message']['chat']['id']
         if new_chat_id != CHAT_ID:
-            CHAT
+            CHAT_ID = new_chat_id
+            save_chat_id(CHAT_ID)
+        text = data['message'].get('text', '')
+        tracker = load_tracker()
+        if text == '/start':
+            reply = "Hello! I am Shadowbot XAUUSD! I go check your strategy every 5min: 1H EMA5/8/13 + MACD, then 15M/5M pullback to 8/13 EMA!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/reset - Reset tracker"
+        elif text == '/status':
+            trend, price = check_1h_trend()
+            if price:
+                reply = f"XAUUSD Price now: {price:.2f} - 1H Trend: {trend}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
+            else:
+                reply = "Price no show now, but bot dey work! Yfinance rate limit, try again in 1 min!"
+        elif text == '/win':
+            tracker["wins"] += 1
+            tracker["total_pnl_r"] += 2.5
+            tracker["trades"].append("WIN")
+            save_tracker(tracker)
+            total = tracker["wins"] + tracker["losses"]
+            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
+            reply = f"WIN recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R"
+        elif text == '/loss':
+            tracker["losses"] += 1
+            tracker["total_pnl_r"] -= 1
+            tracker["trades"].append("LOSS")
+            save_tracker(tracker)
+            total = tracker["wins"] + tracker["losses"]
+            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
+            reply = f"LOSS recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R"
+        elif text == '/winrate':
+            total = tracker["wins"] + tracker["losses"]
+            if total == 0:
+                reply = "No trades yet! Wait for signal, then send /win or /loss after trade!"
+            else:
+                win_rate = tracker["wins"] / total * 100
+                reply = f"Win Rate Tracker\nWins: {tracker['wins']}\nLosses: {tracker['losses']}\nTotal Trades: {total}\nWin Rate: {win_rate:.1f}%\nTotal PnL: {tracker['total_pnl_r']:.1f}R\n\nBreakeven need 28.6% - You {'dey profitable!' if win_rate > 28.6 else 'need more wins!'}"
+        elif text == '/reset':
+            save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
+            reply = "Tracker don reset! Start fresh!"
+        else:
+            reply = f"You said: {text}"
+        try:
+            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply}, timeout=10)
+        except Exception as e:
+            print(f"Webhook reply failed: {e}")
+    return "ok", 200
+
+if __name__ == '__main__':
+    threading.Thread(target=check_trading, daemon=True).start()
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host='0.0.0.0', port=port)
