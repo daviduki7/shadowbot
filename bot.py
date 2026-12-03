@@ -11,7 +11,7 @@ TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
-BINANCE = "https://api.binance.com/api/v3"
+BINANCE = "https://data-api.binance.vision/api/v3"
 
 def load_chat_id():
     try:
