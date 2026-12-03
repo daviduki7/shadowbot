@@ -51,7 +51,11 @@ def send_msg(text):
 
 def get_data(interval, period="5d"):
     try:
-        df = yf.download("GC=F", interval=interval, period=period, progress=False, auto_adjust=True)
+        # XAUUSD CFD style - PAXG-USD matches Exness/Deriv better than GC=F
+        df = yf.download("PAXG-USD", interval=interval, period=period, progress=False, auto_adjust=True)
+        if df.empty:
+            # fallback to GC=F if PAXG fails
+            df = yf.download("GC=F", interval=interval, period=period, progress=False, auto_adjust=True)
         if df.empty:
             return None
         df = df.reset_index()
@@ -133,11 +137,11 @@ def check_trading():
                     if trend == "BUY":
                         sl = sl_price - 1
                         tp = price2 + (price2 - sl) * 2.5
-                        send_msg(f"BUY SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!")
+                        send_msg(f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!")
                     else:
                         sl = sl_price + 1
                         tp = price2 - (sl - price2) * 2.5
-                        send_msg(f"SELL SIGNAL! XAUUSD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!")
+                        send_msg(f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!")
                 else:
                     send_msg(f"Trend: {trend} - Price: {price:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M...")
             else:
@@ -148,7 +152,7 @@ def check_trading():
 
 @app.route('/')
 def home():
-    return "Bot is alive! Shadowbot XAUUSD trading bot running!"
+    return "Bot is alive! Shadowbot XAUUSD CFD trading bot running!"
 
 @app.route('/webhook', methods=['POST'])
 def webhook():
@@ -162,11 +166,11 @@ def webhook():
         text = data['message'].get('text', '')
         tracker = load_tracker()
         if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD! I go check your strategy every 5min: 1H EMA5/8/13 + MACD, then 15M/5M pullback to 8/13 EMA!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/reset - Reset tracker"
+            reply = "Hello! I am Shadowbot XAUUSD CFD! I go check your strategy every 5min: 1H EMA5/8/13 + MACD, then 15M/5M pullback to 8/13 EMA!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/reset - Reset tracker"
         elif text == '/status':
             trend, price = check_1h_trend()
             if price:
-                reply = f"XAUUSD Price now: {price:.2f} - 1H Trend: {trend}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
+                reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
             else:
                 reply = "Price no show now, but bot dey work! Yfinance rate limit, try again in 1 min!"
         elif text == '/win':
