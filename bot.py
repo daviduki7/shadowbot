@@ -11,7 +11,6 @@ TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
-BINANCE = "https://data-api.binance.vision/api/v3"
 
 def load_chat_id():
     try:
@@ -33,20 +32,39 @@ def send_msg(chat_id, text):
 
 def get_price():
     try:
-        r = requests.get(f"{BINANCE}/ticker/price?symbol=PAXGUSDT", timeout=10)
-        return float(r.json()["price"])
+        url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1m&range=1d"
+        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+        data = r.json()
+        price = data["chart"]["result"][0]["meta"]["regularMarketPrice"]
+        return float(price)
     except Exception as e:
         print("Price error:", e)
-        return None
+        try:
+            url2 = "https://query1.finance.yahoo.com/v8/finance/chart/XAUUSD=X?interval=1m&range=1d"
+            r2 = requests.get(url2, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            data2 = r2.json()
+            price2 = data2["chart"]["result"][0]["meta"]["regularMarketPrice"]
+            return float(price2)
+        except Exception as e2:
+            print("Backup price error:", e2)
+            return None
 
 def get_klines():
     try:
-        r = requests.get(f"{BINANCE}/klines?symbol=PAXGUSDT&interval=15m&limit=100", timeout=10)
+        url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=15m&range=1d"
+        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
         data = r.json()
-        df = pd.DataFrame(data, columns=["open_time","open","high","low","close","volume","close_time","qav","num_trades","taker_base","taker_quote","ignore"])
-        df["close"] = df["close"].astype(float)
-        df["high"] = df["high"].astype(float)
-        df["low"] = df["low"].astype(float)
+        result = data["chart"]["result"][0]
+        timestamps = result["timestamp"]
+        quotes = result["indicators"]["quote"][0]
+        df = pd.DataFrame({
+            "open": quotes["open"],
+            "high": quotes["high"],
+            "low": quotes["low"],
+            "close": quotes["close"],
+            "volume": quotes["volume"]
+        })
+        df = df.dropna()
         return df
     except Exception as e:
         print("Kline error:", e)
@@ -60,9 +78,12 @@ def check_trading():
                 price = get_price()
                 if price:
                     df = get_klines()
-                    if df is not None:
+                    if df is not None and len(df) >= 2:
                         last = df.iloc[-1]
-                        msg = f"💰 *PAXG Price:* ${price:.2f}\n📊 *15m:* O:{last['open']} H:{last['high']} L:{last['low']} C:{last['close']}\n⏰ {time.strftime('%H:%M:%S')}"
+                        msg = f"💰 *XAUUSD Price:* ${price:.2f}\n📊 *15m:* O:{last['open']:.2f} H:{last['high']:.2f} L:{last['low']:.2f} C:{last['close']:.2f}\n⏰ {time.strftime('%H:%M:%S')}"
+                        send_msg(chat_id, msg)
+                    else:
+                        msg = f"💰 *XAUUSD Price:* ${price:.2f}\n⏰ {time.strftime('%H:%M:%S')}"
                         send_msg(chat_id, msg)
         except Exception as e:
             print("Trading error:", e)
@@ -84,13 +105,13 @@ def webhook():
             if text == "/start":
                 price = get_price()
                 if price:
-                    send_msg(chat_id, f"✅ *ShadowBot Activated!*\n💰 PAXG: ${price:.2f}\n\nCommands:\n/status - Check price\n/price - Live price")
+                    send_msg(chat_id, f"✅ *ShadowBot Activated!*\n💰 XAUUSD: ${price:.2f}\n\nCommands:\n/status - Check price\n/price - Live price")
                 else:
                     send_msg(chat_id, "✅ *ShadowBot Activated!*\nPrice loading... Send /status")
             elif text == "/status" or text == "/price":
                 price = get_price()
                 if price:
-                    send_msg(chat_id, f"💰 *PAXG Price:* ${price:.2f}")
+                    send_msg(chat_id, f"💰 *XAUUSD Price:* ${price:.2f}")
                 else:
                     send_msg(chat_id, "⚠️ Price no load, try again!")
             else:
