@@ -170,4 +170,4 @@ def check_pullback(trend):
     elif trend == "SELL":
         if abs(price - ema8_15m) < distance or abs(price - ema13_15m) < distance or abs(price - ema8_5m) < distance or abs(price - ema13_5m) < distance:
             return True, ema13_15m, price, "15M/5M Pullback to 8/13 EMA"
-    return False, ema13_15m, price, "
+        return False, ema13_15m, price, "No pullback yet"
