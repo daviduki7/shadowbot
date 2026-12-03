@@ -69,19 +69,11 @@ def get_live_price():
 
 def get_data(interval, limit=100):
     try:
-        # interval: 1h, 15m, 5m
         yahoo_interval = interval
-        if interval == "1h":
-            yahoo_interval = "1h"
-        elif interval == "15m":
-            yahoo_interval = "15m"
-        elif interval == "5m":
-            yahoo_interval = "5m"
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval={yahoo_interval}&range=5d"
         r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
         data = r.json()
         result = data["chart"]["result"][0]
-        timestamps = result["timestamp"]
         quotes = result["indicators"]["quote"][0]
         df = pd.DataFrame({
             "open": quotes["open"],
@@ -166,15 +158,19 @@ def check_trading():
                     if trend == "BUY":
                         sl = sl_price - 1
                         tp = price2 + (price2 - sl) * 2.5
-                        send_msg(f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!")
+                        msg = f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!"
+                        send_msg(msg)
                     else:
                         sl = sl_price + 1
                         tp = price2 - (sl - price2) * 2.5
-                        send_msg(f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!")
+                        msg = f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!"
+                        send_msg(msg)
                 else:
-                    send_msg(f"Trend: {trend} - Price: {price:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M...")
+                    msg = f"Trend: {trend} - Price: {price:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M..."
+                    send_msg(msg)
             else:
-                send_msg(f"Trend: WAIT - Price: {price:.2f}\n1H Trend not clear, waiting...")
+                msg = f"Trend: WAIT - Price: {price:.2f}\n1H Trend not clear, waiting..."
+                send_msg(msg)
         except Exception as e:
             print(f"check_trading error: {e}")
         time.sleep(300)
@@ -224,4 +220,20 @@ def webhook():
                 reply = "No trades yet! Wait for signal, then send /win or /loss after trade!"
             else:
                 win_rate = tracker["wins"] / total * 100
-                reply = f"Win Rate Tracker\nWins: {tracker['wins']}\nLosses: {tracker['losses']}\n
+                status = "dey profitable!" if win_rate > 28.6 else "need more wins!"
+                reply = f"Win Rate Tracker\nWins: {tracker['wins']}\nLosses: {tracker['losses']}\nTotal Trades: {total}\nWin Rate: {win_rate:.1f}%\nTotal PnL: {tracker['total_pnl_r']:.1f}R\n\nBreakeven need 28.6% - You {status}"
+        elif text == '/reset':
+            save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
+            reply = "Tracker don reset! Start fresh!"
+        else:
+            reply = f"You said: {text}"
+        try:
+            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply}, timeout=10)
+        except Exception as e:
+            print(f"Webhook reply failed: {e}")
+    return "ok", 200
+
+if __name__ == '__main__':
+    threading.Thread(target=check_trading, daemon=True).start()
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host='0.0.0.0', port=port)
