@@ -22,195 +22,80 @@ def load_chat_id():
         return None
 
 def save_chat_id(chat_id):
+    with open(CHAT_ID_FILE, "w") as f:
+        json.dump({"chat_id": chat_id}, f)
+
+def send_msg(chat_id, text):
     try:
-        with open(CHAT_ID_FILE, "w") as f:
-            json.dump({"chat_id": chat_id}, f)
-    except:
-        pass
+        requests.post(URL + "sendMessage", json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"})
+    except Exception as e:
+        print("Send error:", e)
 
-CHAT_ID = load_chat_id()
-
-def load_tracker():
-    try:
-        with open(TRACKER_FILE, "r") as f:
-            return json.load(f)
-    except:
-        return {"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []}
-
-def save_tracker(data):
-    with open(TRACKER_FILE, "w") as f:
-        json.dump(data, f)
-
-def send_msg(text):
-    global CHAT_ID
-    if CHAT_ID:
-        try:
-            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": text}, timeout=10)
-        except Exception as e:
-            print(f"Send failed: {e}")
-
-def get_live_price():
+def get_price():
     try:
         r = requests.get(f"{BINANCE}/ticker/price?symbol=PAXGUSDT", timeout=10)
         return float(r.json()["price"])
     except Exception as e:
-        print(f"live price failed: {e}")
+        print("Price error:", e)
         return None
 
-def get_data(interval, limit=100):
+def get_klines():
     try:
-        r = requests.get(f"{BINANCE}/klines?symbol=PAXGUSDT&interval={interval}&limit={limit}", timeout=10)
+        r = requests.get(f"{BINANCE}/klines?symbol=PAXGUSDT&interval=15m&limit=100", timeout=10)
         data = r.json()
-        df = pd.DataFrame(data, columns=['open_time','open','high','low','close','volume','close_time','qav','num_trades','taker_base','taker_quote','ignore'])
-        df['close'] = df['close'].astype(float)
-        df['open'] = df['open'].astype(float)
-        df['high'] = df['high'].astype(float)
-        df['low'] = df['low'].astype(float)
+        df = pd.DataFrame(data, columns=["open_time","open","high","low","close","volume","close_time","qav","num_trades","taker_base","taker_quote","ignore"])
+        df["close"] = df["close"].astype(float)
+        df["high"] = df["high"].astype(float)
+        df["low"] = df["low"].astype(float)
         return df
     except Exception as e:
-        print(f"get_data failed {interval}: {e}")
+        print("Kline error:", e)
         return None
-
-def calculate_ema(series, period):
-    return series.ewm(span=period, adjust=False).mean()
-
-def calculate_macd(df):
-    ema12 = calculate_ema(df['close'], 12)
-    ema26 = calculate_ema(df['close'], 26)
-    macd_line = ema12 - ema26
-    signal_line = macd_line.ewm(span=9, adjust=False).mean()
-    return macd_line, signal_line
-
-def check_1h_trend():
-    df_1h = get_data("1h", 100)
-    if df_1h is None:
-        return "WAIT", get_live_price()
-    df_1h['ema5'] = calculate_ema(df_1h['close'], 5)
-    df_1h['ema8'] = calculate_ema(df_1h['close'], 8)
-    df_1h['ema13'] = calculate_ema(df_1h['close'], 13)
-    macd, signal = calculate_macd(df_1h)
-    df_1h['macd'] = macd
-    df_1h['signal'] = signal
-    last = df_1h.iloc[-1]
-    price = get_live_price() or float(last['close'])
-    bullish = last['ema5'] > last['ema8'] > last['ema13'] and last['macd'] > last['signal']
-    bearish = last['ema5'] < last['ema8'] < last['ema13'] and last['macd'] < last['signal']
-    if bullish:
-        return "BUY", price
-    elif bearish:
-        return "SELL", price
-    else:
-        return "WAIT", price
-
-def check_pullback(trend):
-    df_15m = get_data("15m", 100)
-    df_5m = get_data("5m", 100)
-    if df_15m is None or df_5m is None:
-        return False, None, None, None
-    for df in [df_15m, df_5m]:
-        df['ema5'] = calculate_ema(df['close'], 5)
-        df['ema8'] = calculate_ema(df['close'], 8)
-        df['ema13'] = calculate_ema(df['close'], 13)
-    last_15m = df_15m.iloc[-1]
-    last_5m = df_5m.iloc[-1]
-    price = get_live_price() or float(last_5m['close'])
-    ema8_15m = float(last_15m['ema8'])
-    ema13_15m = float(last_15m['ema13'])
-    ema8_5m = float(last_5m['ema8'])
-    ema13_5m = float(last_5m['ema13'])
-    if trend == "BUY":
-        if abs(price - ema8_15m) < 2 or abs(price - ema13_15m) < 2 or abs(price - ema8_5m) < 2 or abs(price - ema13_5m) < 2:
-            return True, ema13_15m, price, "15M/5M Pullback to 8/13 EMA"
-    elif trend == "SELL":
-        if abs(price - ema8_15m) < 2 or abs(price - ema13_15m) < 2 or abs(price - ema8_5m) < 2 or abs(price - ema13_5m) < 2:
-            return True, ema13_15m, price, "15M/5M Pullback to 8/13 EMA"
-    return False, ema13_15m, price, "No pullback yet"
 
 def check_trading():
     while True:
         try:
-            trend, price = check_1h_trend()
-            if price is None:
-                print("Price None, skipping")
-                time.sleep(300)
-                continue
-            if trend in ["BUY", "SELL"]:
-                entry, sl_price, price2, reason = check_pullback(trend)
-                if entry:
-                    if trend == "BUY":
-                        sl = sl_price - 1
-                        tp = price2 + (price2 - sl) * 2.5
-                        send_msg(f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!")
-                    else:
-                        sl = sl_price + 1
-                        tp = price2 - (sl - price2) * 2.5
-                        send_msg(f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!")
-                else:
-                    send_msg(f"Trend: {trend} - Price: {price:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M...")
-            else:
-                send_msg(f"Trend: WAIT - Price: {price:.2f}\n1H Trend not clear, waiting...")
+            chat_id = load_chat_id()
+            if chat_id:
+                price = get_price()
+                if price:
+                    df = get_klines()
+                    if df is not None:
+                        last = df.iloc[-1]
+                        prev = df.iloc[-2]
+                        msg = f"💰 *PAXG Price:* ${price:.2f}\n📊 *15m:* O:{last['open']} H:{last['high']} L:{last['low']} C:{last['close']}\n⏰ {time.strftime('%H:%M:%S')}"
+                        send_msg(chat_id, msg)
         except Exception as e:
-            print(f"check_trading error: {e}")
-        time.sleep(300)
+            print("Trading error:", e)
+        time.sleep(900)
 
-@app.route('/')
+@app.route("/", methods=["GET"])
 def home():
-    return "Bot is alive! Shadowbot XAUUSD CFD trading bot running!"
+    return "Bot is running!"
 
-@app.route('/webhook', methods=['POST'])
+@app.route("/webhook", methods=["POST"])
 def webhook():
-    global CHAT_ID
-    data = request.get_json()
-    if data and 'message' in data:
-        new_chat_id = data['message']['chat']['id']
-        if new_chat_id != CHAT_ID:
-            CHAT_ID = new_chat_id
-            save_chat_id(CHAT_ID)
-        text = data['message'].get('text', '')
-        tracker = load_tracker()
-        if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD CFD! I go check your strategy every 5min: 1H EMA5/8/13 + MACD, then 15M/5M pullback to 8/13 EMA!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/reset - Reset tracker"
-        elif text == '/status':
-            trend, price = check_1h_trend()
-            if price:
-                reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
+    try:
+        data = request.get_json(force=True)
+        print("Webhook data:", data)
+        if "message" in data:
+            chat_id = data["message"]["chat"]["id"]
+            text = data["message"].get("text", "")
+            save_chat_id(chat_id)
+            if text == "/start":
+                price = get_price()
+                send_msg(chat_id, f"✅ *ShadowBot Activated!*\n💰 PAXG: ${price:.2f}\n\nCommands:\n/status - Check price\n/price - Live price")
+            elif text == "/status" or text == "/price":
+                price = get_price()
+                send_msg(chat_id, f"💰 *PAXG Price:* ${price:.2f}")
             else:
-                reply = "Price no show now, but bot dey work! Try again in 1 min!"
-        elif text == '/win':
-            tracker["wins"] += 1
-            tracker["total_pnl_r"] += 2.5
-            tracker["trades"].append("WIN")
-            save_tracker(tracker)
-            total = tracker["wins"] + tracker["losses"]
-            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
-            reply = f"WIN recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R"
-        elif text == '/loss':
-            tracker["losses"] += 1
-            tracker["total_pnl_r"] -= 1
-            tracker["trades"].append("LOSS")
-            save_tracker(tracker)
-            total = tracker["wins"] + tracker["losses"]
-            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
-            reply = f"LOSS recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R"
-        elif text == '/winrate':
-            total = tracker["wins"] + tracker["losses"]
-            if total == 0:
-                reply = "No trades yet! Wait for signal, then send /win or /loss after trade!"
-            else:
-                win_rate = tracker["wins"] / total * 100
-                reply = f"Win Rate Tracker\nWins: {tracker['wins']}\nLosses: {tracker['losses']}\nTotal Trades: {total}\nWin Rate: {win_rate:.1f}%\nTotal PnL: {tracker['total_pnl_r']:.1f}R\n\nBreakeven need 28.6% - You {'dey profitable!' if win_rate > 28.6 else 'need more wins!'}"
-        elif text == '/reset':
-            save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
-            reply = "Tracker don reset! Start fresh!"
-        else:
-            reply = f"You said: {text}"
-        try:
-            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply}, timeout=10)
-        except Exception as e:
-            print(f"Webhook reply failed: {e}")
-    return "ok", 200
+                send_msg(chat_id, "✅ Bot is working! Send /status")
+        return "ok", 200
+    except Exception as e:
+        print("Webhook error:", e)
+        return "ok", 200
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     threading.Thread(target=check_trading, daemon=True).start()
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host='0.0.0.0', port=port)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
