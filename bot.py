@@ -10,8 +10,25 @@ import json
 app = Flask(__name__)
 TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
-CHAT_ID = None
+CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
+
+def load_chat_id():
+    try:
+        with open(CHAT_ID_FILE, "r") as f:
+            data = json.load(f)
+            return data.get("chat_id")
+    except:
+        return None
+
+def save_chat_id(chat_id):
+    try:
+        with open(CHAT_ID_FILE, "w") as f:
+            json.dump({"chat_id": chat_id}, f)
+    except:
+        pass
+
+CHAT_ID = load_chat_id()
 
 def load_tracker():
     try:
@@ -25,8 +42,12 @@ def save_tracker(data):
         json.dump(data, f)
 
 def send_msg(text):
+    global CHAT_ID
     if CHAT_ID:
-        requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": text})
+        try:
+            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": text}, timeout=10)
+        except Exception as e:
+            print(f"Send failed: {e}")
 
 def get_data(interval, period="5d"):
     try:
@@ -40,7 +61,7 @@ def get_data(interval, period="5d"):
             df.columns = [str(c).lower() for c in df.columns]
         return df
     except Exception as e:
-        print(e)
+        print(f"get_data failed {interval}: {e}")
         return None
 
 def calculate_ema(df, period):
@@ -90,7 +111,6 @@ def check_pullback(trend):
     ema13_15m = float(last_15m['ema13'])
     ema8_5m = float(last_5m['ema8'])
     ema13_5m = float(last_5m['ema13'])
-    # Pullback to 8 or 13 EMA on 15M or 5M within $2
     if trend == "BUY":
         if abs(price - ema8_15m) < 2 or abs(price - ema13_15m) < 2 or abs(price - ema8_5m) < 2 or abs(price - ema13_5m) < 2:
             return True, ema13_15m, price, "15M/5M Pullback to 8/13 EMA"
@@ -103,6 +123,10 @@ def check_trading():
     while True:
         try:
             trend, price = check_1h_trend()
+            if price is None:
+                print("Price None, skipping this round")
+                time.sleep(300)
+                continue
             if trend in ["BUY", "SELL"]:
                 entry, sl_price, price2, reason = check_pullback(trend)
                 if entry:
@@ -119,7 +143,7 @@ def check_trading():
             else:
                 send_msg(f"Trend: WAIT - Price: {price:.2f}\n1H Trend not clear, waiting...")
         except Exception as e:
-            print(e)
+            print(f"check_trading error: {e}")
         time.sleep(300)
 
 @app.route('/')
@@ -131,7 +155,10 @@ def webhook():
     global CHAT_ID
     data = request.get_json()
     if data and 'message' in data:
-        CHAT_ID = data['message']['chat']['id']
+        new_chat_id = data['message']['chat']['id']
+        if new_chat_id != CHAT_ID:
+            CHAT_ID = new_chat_id
+            save_chat_id(CHAT_ID)
         text = data['message'].get('text', '')
         tracker = load_tracker()
         if text == '/start':
@@ -141,7 +168,7 @@ def webhook():
             if price:
                 reply = f"XAUUSD Price now: {price:.2f} - 1H Trend: {trend}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
             else:
-                reply = "Price no show now, but bot dey work!"
+                reply = "Price no show now, but bot dey work! Yfinance rate limit, try again in 1 min!"
         elif text == '/win':
             tracker["wins"] += 1
             tracker["total_pnl_r"] += 2.5
@@ -170,7 +197,10 @@ def webhook():
             reply = "Tracker don reset! Start fresh!"
         else:
             reply = f"You said: {text}"
-        requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply})
+        try:
+            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply}, timeout=10)
+        except Exception as e:
+            print(f"Webhook reply failed: {e}")
     return "ok", 200
 
 if __name__ == '__main__':
