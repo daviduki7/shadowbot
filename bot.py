@@ -62,7 +62,6 @@ def check_trading():
                     df = get_klines()
                     if df is not None:
                         last = df.iloc[-1]
-                        prev = df.iloc[-2]
                         msg = f"💰 *PAXG Price:* ${price:.2f}\n📊 *15m:* O:{last['open']} H:{last['high']} L:{last['low']} C:{last['close']}\n⏰ {time.strftime('%H:%M:%S')}"
                         send_msg(chat_id, msg)
         except Exception as e:
@@ -84,10 +83,16 @@ def webhook():
             save_chat_id(chat_id)
             if text == "/start":
                 price = get_price()
-                send_msg(chat_id, f"✅ *ShadowBot Activated!*\n💰 PAXG: ${price:.2f}\n\nCommands:\n/status - Check price\n/price - Live price")
+                if price:
+                    send_msg(chat_id, f"✅ *ShadowBot Activated!*\n💰 PAXG: ${price:.2f}\n\nCommands:\n/status - Check price\n/price - Live price")
+                else:
+                    send_msg(chat_id, "✅ *ShadowBot Activated!*\nPrice loading... Send /status")
             elif text == "/status" or text == "/price":
                 price = get_price()
-                send_msg(chat_id, f"💰 *PAXG Price:* ${price:.2f}")
+                if price:
+                    send_msg(chat_id, f"💰 *PAXG Price:* ${price:.2f}")
+                else:
+                    send_msg(chat_id, "⚠️ Price no load, try again!")
             else:
                 send_msg(chat_id, "✅ Bot is working! Send /status")
         return "ok", 200
