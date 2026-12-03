@@ -3,15 +3,15 @@ import requests
 import threading
 import time
 import os
-import yfinance as yf
-import pandas as pd
 import json
+import pandas as pd
 
 app = Flask(__name__)
 TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
+BINANCE = "https://api.binance.com/api/v3"
 
 def load_chat_id():
     try:
@@ -49,47 +49,50 @@ def send_msg(text):
         except Exception as e:
             print(f"Send failed: {e}")
 
-def get_data(interval, period="5d"):
+def get_live_price():
     try:
-        # XAUUSD CFD style - PAXG-USD matches Exness/Deriv better than GC=F
-        df = yf.download("PAXG-USD", interval=interval, period=period, progress=False, auto_adjust=True)
-        if df.empty:
-            # fallback to GC=F if PAXG fails
-            df = yf.download("GC=F", interval=interval, period=period, progress=False, auto_adjust=True)
-        if df.empty:
-            return None
-        df = df.reset_index()
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = [c[0].lower() if isinstance(c, tuple) else str(c).lower() for c in df.columns]
-        else:
-            df.columns = [str(c).lower() for c in df.columns]
+        r = requests.get(f"{BINANCE}/ticker/price?symbol=PAXGUSDT", timeout=10)
+        return float(r.json()["price"])
+    except Exception as e:
+        print(f"live price failed: {e}")
+        return None
+
+def get_data(interval, limit=100):
+    try:
+        r = requests.get(f"{BINANCE}/klines?symbol=PAXGUSDT&interval={interval}&limit={limit}", timeout=10)
+        data = r.json()
+        df = pd.DataFrame(data, columns=['open_time','open','high','low','close','volume','close_time','qav','num_trades','taker_base','taker_quote','ignore'])
+        df['close'] = df['close'].astype(float)
+        df['open'] = df['open'].astype(float)
+        df['high'] = df['high'].astype(float)
+        df['low'] = df['low'].astype(float)
         return df
     except Exception as e:
         print(f"get_data failed {interval}: {e}")
         return None
 
-def calculate_ema(df, period):
-    return df['close'].ewm(span=period, adjust=False).mean()
+def calculate_ema(series, period):
+    return series.ewm(span=period, adjust=False).mean()
 
 def calculate_macd(df):
-    ema12 = calculate_ema(df, 12)
-    ema26 = calculate_ema(df, 26)
+    ema12 = calculate_ema(df['close'], 12)
+    ema26 = calculate_ema(df['close'], 26)
     macd_line = ema12 - ema26
     signal_line = macd_line.ewm(span=9, adjust=False).mean()
     return macd_line, signal_line
 
 def check_1h_trend():
-    df_1h = get_data("1h", "5d")
+    df_1h = get_data("1h", 100)
     if df_1h is None:
-        return "WAIT", None
-    df_1h['ema5'] = calculate_ema(df_1h, 5)
-    df_1h['ema8'] = calculate_ema(df_1h, 8)
-    df_1h['ema13'] = calculate_ema(df_1h, 13)
+        return "WAIT", get_live_price()
+    df_1h['ema5'] = calculate_ema(df_1h['close'], 5)
+    df_1h['ema8'] = calculate_ema(df_1h['close'], 8)
+    df_1h['ema13'] = calculate_ema(df_1h['close'], 13)
     macd, signal = calculate_macd(df_1h)
     df_1h['macd'] = macd
     df_1h['signal'] = signal
     last = df_1h.iloc[-1]
-    price = float(last['close'])
+    price = get_live_price() or float(last['close'])
     bullish = last['ema5'] > last['ema8'] > last['ema13'] and last['macd'] > last['signal']
     bearish = last['ema5'] < last['ema8'] < last['ema13'] and last['macd'] < last['signal']
     if bullish:
@@ -100,17 +103,17 @@ def check_1h_trend():
         return "WAIT", price
 
 def check_pullback(trend):
-    df_15m = get_data("15m", "5d")
-    df_5m = get_data("5m", "2d")
+    df_15m = get_data("15m", 100)
+    df_5m = get_data("5m", 100)
     if df_15m is None or df_5m is None:
         return False, None, None, None
     for df in [df_15m, df_5m]:
-        df['ema5'] = calculate_ema(df, 5)
-        df['ema8'] = calculate_ema(df, 8)
-        df['ema13'] = calculate_ema(df, 13)
+        df['ema5'] = calculate_ema(df['close'], 5)
+        df['ema8'] = calculate_ema(df['close'], 8)
+        df['ema13'] = calculate_ema(df['close'], 13)
     last_15m = df_15m.iloc[-1]
     last_5m = df_5m.iloc[-1]
-    price = float(last_5m['close'])
+    price = get_live_price() or float(last_5m['close'])
     ema8_15m = float(last_15m['ema8'])
     ema13_15m = float(last_15m['ema13'])
     ema8_5m = float(last_5m['ema8'])
@@ -128,7 +131,7 @@ def check_trading():
         try:
             trend, price = check_1h_trend()
             if price is None:
-                print("Price None, skipping this round")
+                print("Price None, skipping")
                 time.sleep(300)
                 continue
             if trend in ["BUY", "SELL"]:
@@ -172,7 +175,7 @@ def webhook():
             if price:
                 reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
             else:
-                reply = "Price no show now, but bot dey work! Yfinance rate limit, try again in 1 min!"
+                reply = "Price no show now, but bot dey work! Try again in 1 min!"
         elif text == '/win':
             tracker["wins"] += 1
             tracker["total_pnl_r"] += 2.5
