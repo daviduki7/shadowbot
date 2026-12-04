@@ -262,15 +262,17 @@ def check_trading():
                     atr_val = atr2 if atr2 else 2.0
                     sl_dist = atr_val * 1.5
                     tp_dist = sl_dist * 2.5
+                    sl_pips = abs(price2 - (price2 - sl_dist if trend == "BUY" else price2 + sl_dist)) * 10
+                    tp_pips = abs((price2 + tp_dist if trend == "BUY" else price2 - tp_dist) - price2) * 10
                     if trend == "BUY":
                         sl = price2 - sl_dist
                         tp = price2 + tp_dist
-                        msg = f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!"
+                        msg = f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f} ({sl_pips:.1f} pips)\nTP: {tp:.2f} ({tp_pips:.1f} pips)\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!"
                         send_msg(msg)
                     else:
                         sl = price2 + sl_dist
                         tp = price2 - tp_dist
-                        msg = f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f}\nTP: {tp:.2f}\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!"
+                        msg = f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f} ({sl_pips:.1f} pips)\nTP: {tp:.2f} ({tp_pips:.1f} pips)\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!"
                         send_msg(msg)
                 else:
                     if not signal_only:
