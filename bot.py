@@ -8,7 +8,7 @@ import pandas as pd
 from datetime import datetime, timezone
 
 app = Flask(__name__)
-TOKEN = "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg"
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg")
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
@@ -48,7 +48,16 @@ def load_ai():
         with open(AI_FILE, "r") as f:
             return json.load(f)
     except:
-        return {"signals": [], "learned": {"buy_winrate": 0, "sell_winrate": 0, "streak_loss": 0, "tighten": False}}
+        return {
+            "signals": [],
+            "learned": {
+                "buy_winrate": 0,
+                "sell_winrate": 0,
+                "streak_loss": 0,
+                "tighten": False,
+                "bad_hours": []
+            }
+        }
 
 def save_ai(data):
     with open(AI_FILE, "w") as f:
@@ -149,8 +158,8 @@ def is_trading_session():
 
 def check_1h_trend():
     df_1h = get_data("1h", 100)
-    if df_1h is None:
-        return "WAIT", get_live_price(), None, None
+    if df_1h is None or len(df_1h) < 20:
+        return "WAIT", get_live_price(), None, None, None
     df_1h['ema5'] = calculate_ema(df_1h['close'], 5)
     df_1h['ema8'] = calculate_ema(df_1h['close'], 8)
     df_1h['ema13'] = calculate_ema(df_1h['close'], 13)
@@ -159,23 +168,38 @@ def check_1h_trend():
     df_1h['signal'] = signal
     df_1h['rsi'] = calculate_rsi(df_1h['close'], 14)
     df_1h['atr'] = calculate_atr(df_1h, 14)
-    last = df_1h.iloc[-1]
-    price = get_live_price() or float(last['close'])
-    rsi = float(last['rsi']) if pd.notna(last['rsi']) else 50
-    atr = float(last['atr']) if pd.notna(last['atr']) else 2.0
-    bullish = last['ema5'] > last['ema8'] > last['ema13'] and last['macd'] > last['signal'] and rsi > 50 and rsi < 70
-    bearish = last['ema5'] < last['ema8'] < last['ema13'] and last['macd'] < last['signal'] and rsi < 50 and rsi > 30
+
+    # Evaluate on last closed 1H bar (-2) to avoid unclosed candle whipsaws
+    closed = df_1h.iloc[-2]
+    price = get_live_price() or float(closed['close'])
+    rsi = float(closed['rsi']) if pd.notna(closed['rsi']) else 50.0
+    atr = float(closed['atr']) if pd.notna(closed['atr']) else 2.0
+    ema_spread = abs(float(closed['ema5']) - float(closed['ema13']))
+    has_trend_room = ema_spread >= (atr * 0.15)
+
+    bullish = (
+        has_trend_room
+        and closed['ema5'] > closed['ema8'] > closed['ema13']
+        and closed['macd'] > closed['signal']
+        and 50 < rsi < 70
+    )
+    bearish = (
+        has_trend_room
+        and closed['ema5'] < closed['ema8'] < closed['ema13']
+        and closed['macd'] < closed['signal']
+        and 30 < rsi < 50
+    )
     if bullish:
-        return "BUY", price, rsi, atr
+        return "BUY", price, rsi, atr, ema_spread
     elif bearish:
-        return "SELL", price, rsi, atr
+        return "SELL", price, rsi, atr, ema_spread
     else:
-        return "WAIT", price, rsi, atr
+        return "WAIT", price, rsi, atr, ema_spread
 
 def check_pullback(trend):
     df_15m = get_data("15m", 100)
     df_5m = get_data("5m", 100)
-    if df_15m is None or df_5m is None:
+    if df_15m is None or df_5m is None or len(df_15m) < 20 or len(df_5m) < 20:
         return False, None, None, None, None
     for df in [df_15m, df_5m]:
         df['ema5'] = calculate_ema(df['close'], 5)
@@ -183,31 +207,56 @@ def check_pullback(trend):
         df['ema13'] = calculate_ema(df['close'], 13)
         df['rsi'] = calculate_rsi(df['close'], 14)
         df['atr'] = calculate_atr(df, 14)
-    last_15m = df_15m.iloc[-1]
-    last_5m = df_5m.iloc[-1]
-    price = get_live_price() or float(last_5m['close'])
-    ema8_15m = float(last_15m['ema8'])
-    ema13_15m = float(last_15m['ema13'])
-    ema8_5m = float(last_5m['ema8'])
-    ema13_5m = float(last_5m['ema13'])
-    rsi_15m = float(last_15m['rsi']) if pd.notna(last_15m['rsi']) else 50
-    atr = float(last_5m['atr']) if pd.notna(last_5m['atr']) else 2.0
+
+    # Use last closed bars (-2) for indicator values, and live price for pullback proximity
+    closed_15m = df_15m.iloc[-2]
+    closed_5m = df_5m.iloc[-2]
+    price = get_live_price() or float(closed_5m['close'])
+    ema8_15m = float(closed_15m['ema8'])
+    ema13_15m = float(closed_15m['ema13'])
+    ema8_5m = float(closed_5m['ema8'])
+    ema13_5m = float(closed_5m['ema13'])
+    rsi_15m = float(closed_15m['rsi']) if pd.notna(closed_15m['rsi']) else 50.0
+    atr = float(closed_5m['atr']) if pd.notna(closed_5m['atr']) else 2.0
+
     ai = load_ai()
     tighten = ai.get("learned", {}).get("tighten", False)
-    distance = 1.5 if tighten else 2.0
+    multiplier = 0.3 if tighten else 0.4
+    distance = max(1.0, atr * multiplier)
+
     if trend == "BUY":
-        if abs(price - ema8_15m) < distance or abs(price - ema13_15m) < distance or abs(price - ema8_5m) < distance or abs(price - ema13_5m) < distance:
-            if rsi_15m > 50:
-                return True, ema13_15m, price, "15M/5M Pullback + RSI OK", atr
+        near_ema = (
+            abs(price - ema8_15m) < distance
+            or abs(price - ema13_15m) < distance
+            or abs(price - ema8_5m) < distance
+            or abs(price - ema13_5m) < distance
+        )
+        if near_ema and rsi_15m > 50:
+            return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
     elif trend == "SELL":
-        if abs(price - ema8_15m) < distance or abs(price - ema13_15m) < distance or abs(price - ema8_5m) < distance or abs(price - ema13_5m) < distance:
-            if rsi_15m < 50:
-                return True, ema13_15m, price, "15M/5M Pullback + RSI OK", atr
+        near_ema = (
+            abs(price - ema8_15m) < distance
+            or abs(price - ema13_15m) < distance
+            or abs(price - ema8_5m) < distance
+            or abs(price - ema13_5m) < distance
+        )
+        if near_ema and rsi_15m < 50:
+            return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
     return False, ema13_15m, price, "No pullback yet", atr
 
-def record_signal(trend, price):
+def record_signal(trend, price, rsi=None, atr=None, ema_spread=None):
     ai = load_ai()
-    ai["signals"].append({"trend": trend, "price": price, "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "result": "PENDING"})
+    now_utc = datetime.now(timezone.utc)
+    ai["signals"].append({
+        "trend": trend,
+        "price": price,
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "hour_utc": now_utc.hour,
+        "rsi": round(float(rsi), 2) if rsi is not None else None,
+        "atr": round(float(atr), 2) if atr is not None else None,
+        "ema_spread": round(float(ema_spread), 2) if ema_spread is not None else None,
+        "result": "PENDING"
+    })
     if len(ai["signals"]) > 200:
         ai["signals"] = ai["signals"][-200:]
     save_ai(ai)
@@ -220,12 +269,14 @@ def update_ai_learning(result):
         if s["result"] == "PENDING":
             s["result"] = result
             break
+
     buy_trades = [s for s in signals if s["trend"] == "BUY" and s["result"] != "PENDING"]
     sell_trades = [s for s in signals if s["trend"] == "SELL" and s["result"] != "PENDING"]
     buy_wins = len([s for s in buy_trades if s["result"] == "WIN"])
     sell_wins = len([s for s in sell_trades if s["result"] == "WIN"])
     buy_wr = (buy_wins / len(buy_trades) * 100) if buy_trades else 0
     sell_wr = (sell_wins / len(sell_trades) * 100) if sell_trades else 0
+
     streak = 0
     for t in reversed(tracker["trades"][-10:]):
         if t == "LOSS":
@@ -233,7 +284,31 @@ def update_ai_learning(result):
         else:
             break
     tighten = streak >= 3
-    ai["learned"] = {"buy_winrate": buy_wr, "sell_winrate": sell_wr, "streak_loss": streak, "tighten": tighten}
+
+    # Track UTC hours with at least 3 completed trades and under 30% win rate
+    hour_stats = {}
+    for s in signals:
+        h = s.get("hour_utc")
+        res = s.get("result")
+        if h is not None and res in ["WIN", "LOSS"]:
+            if h not in hour_stats:
+                hour_stats[h] = {"wins": 0, "total": 0}
+            hour_stats[h]["total"] += 1
+            if res == "WIN":
+                hour_stats[h]["wins"] += 1
+
+    bad_hours = [
+        h for h, stats in hour_stats.items()
+        if stats["total"] >= 3 and (stats["wins"] / stats["total"]) < 0.30
+    ]
+
+    ai["learned"] = {
+        "buy_winrate": buy_wr,
+        "sell_winrate": sell_wr,
+        "streak_loss": streak,
+        "tighten": tighten,
+        "bad_hours": bad_hours
+    }
     save_ai(ai)
     return ai["learned"]
 
@@ -249,7 +324,16 @@ def check_trading():
                 print("Outside London/NY session, skipping")
                 time.sleep(300)
                 continue
-            trend, price, rsi, atr = check_1h_trend()
+
+            ai = load_ai()
+            bad_hours = ai.get("learned", {}).get("bad_hours", [])
+            current_hour_utc = datetime.now(timezone.utc).hour
+            if current_hour_utc in bad_hours:
+                print(f"Skipping low-winrate UTC hour {current_hour_utc}")
+                time.sleep(300)
+                continue
+
+            trend, price, rsi, atr, ema_spread = check_1h_trend()
             if price is None:
                 print("Price None, skipping")
                 time.sleep(300)
@@ -258,7 +342,7 @@ def check_trading():
             if trend in ["BUY", "SELL"]:
                 entry, sl_price, price2, reason, atr2 = check_pullback(trend)
                 if entry:
-                    record_signal(trend, price2)
+                    record_signal(trend, price2, rsi=rsi, atr=atr2 if atr2 else atr, ema_spread=ema_spread)
                     atr_val = atr2 if atr2 else 2.0
                     sl_dist = atr_val * 1.5
                     tp_dist = sl_dist * 2.5
@@ -304,7 +388,7 @@ def webhook():
         if text == '/start':
             reply = "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: 1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback to 8/13 EMA + ATR SL/TP + London/NY session!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/learn - AI learning\n/history - Last signals\n/stop - Stop checking\n/startcheck - Start checking again\n/signalonly - Only send BUY/SELL\n/all - Send everything\n/reset - Reset tracker"
         elif text == '/status':
-            trend, price, rsi, atr = check_1h_trend()
+            trend, price, rsi, atr, _ = check_1h_trend()
             session = "London/NY Open" if is_trading_session() else "Outside Session"
             if price:
                 reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi:.1f} ATR: {atr:.2f}\nSession: {session}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
@@ -349,8 +433,10 @@ def webhook():
             sell_wr = learned.get('sell_winrate', 0)
             streak = learned.get('streak_loss', 0)
             tighten = learned.get('tighten', False)
+            bad_hours = learned.get('bad_hours', [])
             tighten_text = "YES - Strict mode" if tighten else "NO - Normal mode"
-            reply = f"AI Learning Report\n\nTotal Signals: {total_signals}\nPending: {pending}\nBUY Win Rate: {buy_wr:.1f}%\nSELL Win Rate: {sell_wr:.1f}%\nLoss Streak: {streak}\nTighten Filter: {tighten_text}\n\nAI is learning from your wins and losses!"
+            bad_hours_text = ", ".join([f"{h:02d}:00 UTC" for h in bad_hours]) if bad_hours else "None yet"
+            reply = f"AI Learning Report\n\nTotal Signals: {total_signals}\nPending: {pending}\nBUY Win Rate: {buy_wr:.1f}%\nSELL Win Rate: {sell_wr:.1f}%\nLoss Streak: {streak}\nTighten Filter: {tighten_text}\nAvoided Hours: {bad_hours_text}\n\nAI is learning from your wins and losses!"
         elif text == '/history':
             ai = load_ai()
             signals = ai.get("signals", [])[-10:]
@@ -381,7 +467,16 @@ def webhook():
             reply = "All Mode ON! Bot will send everything again - WAIT + BUY/SELL!"
         elif text == '/reset':
             save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
-            save_ai({"signals": [], "learned": {"buy_winrate": 0, "sell_winrate": 0, "streak_loss": 0, "tighten": False}})
+            save_ai({
+                "signals": [],
+                "learned": {
+                    "buy_winrate": 0,
+                    "sell_winrate": 0,
+                    "streak_loss": 0,
+                    "tighten": False,
+                    "bad_hours": []
+                }
+            })
             reply = "Tracker + AI have been reset! Start fresh!"
         else:
             reply = f"You said: {text}"
@@ -395,3 +490,4 @@ if __name__ == '__main__':
     threading.Thread(target=check_trading, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
+
