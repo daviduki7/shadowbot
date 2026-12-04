@@ -108,8 +108,10 @@ def get_data(interval, limit=100):
         r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
         data = r.json()
         result = data["chart"]["result"][0]
+        timestamps = result.get("timestamp", [])
         quotes = result["indicators"]["quote"][0]
         df = pd.DataFrame({
+            "timestamp": timestamps,
             "open": quotes["open"],
             "high": quotes["high"],
             "low": quotes["low"],
@@ -122,6 +124,14 @@ def get_data(interval, limit=100):
     except Exception as e:
         print(f"get_data failed {interval}: {e}")
         return None
+
+def get_last_closed_bar(df, interval_seconds):
+    now_ts = datetime.now(timezone.utc).timestamp()
+    last_bar_ts = float(df.iloc[-1]["timestamp"])
+    # If the latest candle has already finished its full interval, use -1; otherwise use -2
+    if now_ts >= (last_bar_ts + interval_seconds):
+        return df.iloc[-1]
+    return df.iloc[-2]
 
 def calculate_ema(series, period):
     return series.ewm(span=period, adjust=False).mean()
@@ -169,8 +179,7 @@ def check_1h_trend():
     df_1h['rsi'] = calculate_rsi(df_1h['close'], 14)
     df_1h['atr'] = calculate_atr(df_1h, 14)
 
-    # Evaluate on last closed 1H bar (-2) to avoid unclosed candle whipsaws
-    closed = df_1h.iloc[-2]
+    closed = get_last_closed_bar(df_1h, 3600)
     price = get_live_price() or float(closed['close'])
     rsi = float(closed['rsi']) if pd.notna(closed['rsi']) else 50.0
     atr = float(closed['atr']) if pd.notna(closed['atr']) else 2.0
@@ -208,9 +217,8 @@ def check_pullback(trend):
         df['rsi'] = calculate_rsi(df['close'], 14)
         df['atr'] = calculate_atr(df, 14)
 
-    # Use last closed bars (-2) for indicator values, and live price for pullback proximity
-    closed_15m = df_15m.iloc[-2]
-    closed_5m = df_5m.iloc[-2]
+    closed_15m = get_last_closed_bar(df_15m, 900)
+    closed_5m = get_last_closed_bar(df_5m, 300)
     price = get_live_price() or float(closed_5m['close'])
     ema8_15m = float(closed_15m['ema8'])
     ema13_15m = float(closed_15m['ema13'])
@@ -221,8 +229,10 @@ def check_pullback(trend):
 
     ai = load_ai()
     tighten = ai.get("learned", {}).get("tighten", False)
-    multiplier = 0.3 if tighten else 0.4
-    distance = max(1.0, atr * multiplier)
+    if tighten:
+        distance = max(1.2, atr * 0.35)
+    else:
+        distance = max(1.5, atr * 0.5)
 
     if trend == "BUY":
         near_ema = (
@@ -285,7 +295,6 @@ def update_ai_learning(result):
             break
     tighten = streak >= 3
 
-    # Track UTC hours with at least 3 completed trades and under 30% win rate
     hour_stats = {}
     for s in signals:
         h = s.get("hour_utc")
@@ -490,4 +499,3 @@ if __name__ == '__main__':
     threading.Thread(target=check_trading, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
-
