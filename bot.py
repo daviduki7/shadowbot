@@ -84,12 +84,15 @@ def send_msg(text):
 
 _PRICE_CACHE = {"price": None, "ts": 0.0}
 
-def get_live_price(max_age_sec=60):
+def get_live_price(max_age_sec=300):
     now_ts = time.time()
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    # 1. Try Yahoo Finance chart meta price
     for sym in ("GC=F", "XAUUSD=X"):
         try:
             url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1m&range=1d"
-            r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            r = requests.get(url, timeout=10, headers=headers)
             r.raise_for_status()
             data = r.json()
             price = data["chart"]["result"][0]["meta"]["regularMarketPrice"]
@@ -101,8 +104,22 @@ def get_live_price(max_age_sec=60):
         except Exception as e:
             print(f"price fetch failed ({sym}): {e}")
 
+    # 2. Fallback to latest candle close if chart data is available
+    for interval in ("5m", "1h"):
+        try:
+            df = get_data(interval, limit=5)
+            if df is not None and not df.empty:
+                val = float(df.iloc[-1]["close"])
+                _PRICE_CACHE["price"] = val
+                _PRICE_CACHE["ts"] = now_ts
+                return val
+        except Exception as e:
+            print(f"candle price fallback failed ({interval}): {e}")
+
+    # 3. Fallback to cached price within max_age_sec
     if _PRICE_CACHE["price"] is not None and (now_ts - _PRICE_CACHE["ts"]) <= max_age_sec:
         return _PRICE_CACHE["price"]
+
     return None
 
 def get_data(interval, limit=100):
@@ -475,8 +492,8 @@ def webhook():
         elif text == '/all':
             s = load_settings()
             s["signal_only"] = False
-            save_settings(s)
-            reply = "All Mode ON! Bot will send everything again - WAIT + BUY/SELL!"
+            save_settings(save_settings(s)
+              reply = "All Mode ON! Bot will send everything again - WAIT + BUY/SELL!"
         elif text == '/reset':
             save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
             save_ai({
