@@ -492,8 +492,9 @@ def webhook():
         elif text == '/all':
             s = load_settings()
             s["signal_only"] = False
-            save_settings(save_settings(s)
-              reply = "All Mode ON! Bot will send everything again - WAIT + BUY/SELL!"
+            save_settings(s)
+
+            reply = "All Mode ON! Bot will send everything again - WAIT + BUY/SELL!"
         elif text == '/reset':
             save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
             save_ai({
