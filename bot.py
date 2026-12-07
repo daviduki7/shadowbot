@@ -82,24 +82,28 @@ def send_msg(text):
         except Exception as e:
             print(f"Send failed: {e}")
 
-def get_live_price():
-    try:
-        url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1m&range=1d"
-        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-        data = r.json()
-        price = data["chart"]["result"][0]["meta"]["regularMarketPrice"]
-        return float(price)
-    except Exception as e:
-        print(f"live price failed: {e}")
+_PRICE_CACHE = {"price": None, "ts": 0.0}
+
+def get_live_price(max_age_sec=60):
+    now_ts = time.time()
+    for sym in ("GC=F", "XAUUSD=X"):
         try:
-            url2 = "https://query1.finance.yahoo.com/v8/finance/chart/XAUUSD=X?interval=1m&range=1d"
-            r2 = requests.get(url2, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-            data2 = r2.json()
-            price2 = data2["chart"]["result"][0]["meta"]["regularMarketPrice"]
-            return float(price2)
-        except Exception as e2:
-            print(f"backup price failed: {e2}")
-            return None
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1m&range=1d"
+            r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            r.raise_for_status()
+            data = r.json()
+            price = data["chart"]["result"][0]["meta"]["regularMarketPrice"]
+            if price is not None:
+                val = float(price)
+                _PRICE_CACHE["price"] = val
+                _PRICE_CACHE["ts"] = now_ts
+                return val
+        except Exception as e:
+            print(f"price fetch failed ({sym}): {e}")
+
+    if _PRICE_CACHE["price"] is not None and (now_ts - _PRICE_CACHE["ts"]) <= max_age_sec:
+        return _PRICE_CACHE["price"]
+    return None
 
 def get_data(interval, limit=100):
     try:
@@ -128,7 +132,6 @@ def get_data(interval, limit=100):
 def get_last_closed_bar(df, interval_seconds):
     now_ts = datetime.now(timezone.utc).timestamp()
     last_bar_ts = float(df.iloc[-1]["timestamp"])
-    # If the latest candle has already finished its full interval, use -1; otherwise use -2
     if now_ts >= (last_bar_ts + interval_seconds):
         return df.iloc[-1]
     return df.iloc[-2]
