@@ -1,0 +1,10 @@
+{
+  "signals": [],
+  "learned": {
+    "buy_winrate": 0,
+    "sell_winrate": 0,
+    "streak_loss": 0,
+    "tighten": false,
+    "bad_hours": []
+  }
+}
