@@ -14,6 +14,7 @@ CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
 AI_FILE = "ai_history.json"
 SETTINGS_FILE = "settings.json"
+PRICE_CACHE_FILE = "price_cache.json"
 
 def load_chat_id():
     try:
@@ -74,6 +75,20 @@ def save_settings(data):
     with open(SETTINGS_FILE, "w") as f:
         json.dump(data, f)
 
+def load_price_cache():
+    try:
+        with open(PRICE_CACHE_FILE, "r") as f:
+            return json.load(f)
+    except:
+        return {"price": None, "ts": 0.0}
+
+def save_price_cache(price, ts):
+    try:
+        with open(PRICE_CACHE_FILE, "w") as f:
+            json.dump({"price": price, "ts": ts}, f)
+    except:
+        pass
+
 def send_msg(text):
     global CHAT_ID
     if CHAT_ID:
@@ -82,69 +97,86 @@ def send_msg(text):
         except Exception as e:
             print(f"Send failed: {e}")
 
-_PRICE_CACHE = {"price": None, "ts": 0.0}
-
-def get_live_price(max_age_sec=300):
+def get_live_price(max_age_sec=900):
     now_ts = time.time()
-    headers = {"User-Agent": "Mozilla/5.0"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    td_key = os.environ.get("TWELVEDATA_KEY", "").strip()
 
-    # 1. Try Yahoo Finance chart meta price
-    for sym in ("GC=F", "XAUUSD=X"):
+    # 1. Primary: Twelve Data XAU/USD (if configured in environment)
+    if td_key:
         try:
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1m&range=1d"
-            r = requests.get(url, timeout=10, headers=headers)
-            r.raise_for_status()
+            r = requests.get(
+                f"https://api.twelvedata.com/price?symbol=XAU/USD&apikey={td_key}",
+                timeout=10
+            )
             data = r.json()
-            price = data["chart"]["result"][0]["meta"]["regularMarketPrice"]
-            if price is not None:
-                val = float(price)
-                _PRICE_CACHE["price"] = val
-                _PRICE_CACHE["ts"] = now_ts
+            if "price" in data:
+                val = float(data["price"])
+                save_price_cache(val, now_ts)
                 return val
         except Exception as e:
-            print(f"price fetch failed ({sym}): {e}")
+            print(f"TwelveData price failed: {e}")
 
-    # 2. Fallback to latest candle close if chart data is available
+    # 2. Secondary: Yahoo Finance chart meta price across query1/query2
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        for sym in ("GC=F", "XAUUSD=X"):
+            try:
+                url = f"https://{host}/v8/finance/chart/{sym}?interval=1m&range=1d"
+                r = requests.get(url, timeout=10, headers=headers)
+                r.raise_for_status()
+                data = r.json()
+                price = data["chart"]["result"][0]["meta"]["regularMarketPrice"]
+                if price is not None:
+                    val = float(price)
+                    save_price_cache(val, now_ts)
+                    return val
+            except Exception as e:
+                print(f"price fetch failed ({host}/{sym}): {e}")
+
+    # 3. Fallback: Latest candle close from chart data
     for interval in ("5m", "1h"):
         try:
             df = get_data(interval, limit=5)
             if df is not None and not df.empty:
                 val = float(df.iloc[-1]["close"])
-                _PRICE_CACHE["price"] = val
-                _PRICE_CACHE["ts"] = now_ts
+                save_price_cache(val, now_ts)
                 return val
         except Exception as e:
             print(f"candle price fallback failed ({interval}): {e}")
 
-    # 3. Fallback to cached price within max_age_sec
-    if _PRICE_CACHE["price"] is not None and (now_ts - _PRICE_CACHE["ts"]) <= max_age_sec:
-        return _PRICE_CACHE["price"]
+    # 4. Last resort: Disk-cached price within max_age_sec
+    cache = load_price_cache()
+    if cache.get("price") is not None and (now_ts - cache.get("ts", 0)) <= max_age_sec:
+        return float(cache["price"])
 
     return None
 
 def get_data(interval, limit=100):
-    try:
-        yahoo_interval = interval
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval={yahoo_interval}&range=5d"
-        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-        data = r.json()
-        result = data["chart"]["result"][0]
-        timestamps = result.get("timestamp", [])
-        quotes = result["indicators"]["quote"][0]
-        df = pd.DataFrame({
-            "timestamp": timestamps,
-            "open": quotes["open"],
-            "high": quotes["high"],
-            "low": quotes["low"],
-            "close": quotes["close"],
-            "volume": quotes["volume"]
-        })
-        df = df.dropna()
-        df = df.tail(limit)
-        return df
-    except Exception as e:
-        print(f"get_data failed {interval}: {e}")
-        return None
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        try:
+            url = f"https://{host}/v8/finance/chart/GC=F?interval={interval}&range=5d"
+            r = requests.get(url, timeout=10, headers=headers)
+            r.raise_for_status()
+            data = r.json()
+            result = data["chart"]["result"][0]
+            timestamps = result.get("timestamp", [])
+            quotes = result["indicators"]["quote"][0]
+            df = pd.DataFrame({
+                "timestamp": timestamps,
+                "open": quotes["open"],
+                "high": quotes["high"],
+                "low": quotes["low"],
+                "close": quotes["close"],
+                "volume": quotes["volume"]
+            })
+            df = df.dropna()
+            df = df.tail(limit)
+            if not df.empty:
+                return df
+        except Exception as e:
+            print(f"get_data failed ({host}/{interval}): {e}")
+    return None
 
 def get_last_closed_bar(df, interval_seconds):
     now_ts = datetime.now(timezone.utc).timestamp()
@@ -420,7 +452,9 @@ def webhook():
             trend, price, rsi, atr, _ = check_1h_trend()
             session = "London/NY Open" if is_trading_session() else "Outside Session"
             if price:
-                reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi:.1f} ATR: {atr:.2f}\nSession: {session}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
+                rsi_str = f"{rsi:.1f}" if rsi is not None else "N/A"
+                atr_str = f"{atr:.2f}" if atr is not None else "N/A"
+                reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi_str} ATR: {atr_str}\nSession: {session}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
             else:
                 reply = "Price is not available at the moment, but the bot is working! Please try again in 1 minute!"
         elif text == '/win':
@@ -493,7 +527,6 @@ def webhook():
             s = load_settings()
             s["signal_only"] = False
             save_settings(s)
-
             reply = "All Mode ON! Bot will send everything again - WAIT + BUY/SELL!"
         elif text == '/reset':
             save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
