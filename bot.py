@@ -8,47 +8,55 @@ import pandas as pd
 from datetime import datetime, timezone
 
 app = Flask(__name__)
+
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAFxS05Ve3zkXbQy3-5JIzHfBC8orJpzMQg")
 URL = f"https://api.telegram.org/bot{TOKEN}/"
+
 CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
 AI_FILE = "ai_history.json"
 SETTINGS_FILE = "settings.json"
 PRICE_CACHE_FILE = "price_cache.json"
 
+
 def load_chat_id():
     try:
         with open(CHAT_ID_FILE, "r") as f:
             data = json.load(f)
             return data.get("chat_id")
-    except:
+    except Exception:
         return None
+
 
 def save_chat_id(chat_id):
     try:
         with open(CHAT_ID_FILE, "w") as f:
             json.dump({"chat_id": chat_id}, f)
-    except:
-        pass
+    except Exception as e:
+        print(f"Save chat_id failed: {e}")
+
 
 CHAT_ID = load_chat_id()
+
 
 def load_tracker():
     try:
         with open(TRACKER_FILE, "r") as f:
             return json.load(f)
-    except:
+    except Exception:
         return {"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []}
+
 
 def save_tracker(data):
     with open(TRACKER_FILE, "w") as f:
         json.dump(data, f)
 
+
 def load_ai():
     try:
         with open(AI_FILE, "r") as f:
             return json.load(f)
-    except:
+    except Exception:
         return {
             "signals": [],
             "learned": {
@@ -60,64 +68,84 @@ def load_ai():
             }
         }
 
+
 def save_ai(data):
     with open(AI_FILE, "w") as f:
         json.dump(data, f)
+
 
 def load_settings():
     try:
         with open(SETTINGS_FILE, "r") as f:
             return json.load(f)
-    except:
+    except Exception:
         return {"running": True, "signal_only": False}
+
 
 def save_settings(data):
     with open(SETTINGS_FILE, "w") as f:
         json.dump(data, f)
 
+
 def load_price_cache():
     try:
         with open(PRICE_CACHE_FILE, "r") as f:
             return json.load(f)
-    except:
+    except Exception:
         return {"price": None, "ts": 0.0}
+
 
 def save_price_cache(price, ts):
     try:
         with open(PRICE_CACHE_FILE, "w") as f:
-            json.dump({"price": price, "ts": ts}, f)
-    except:
-        pass
+            json.dump({"price": float(price), "ts": float(ts)}, f)
+    except Exception as e:
+        print(f"Save price cache failed: {e}")
 
-def send_msg(text):
-    global CHAT_ID
-    if CHAT_ID:
+
+def send_msg(text, chat_id=None):
+    target_id = chat_id or CHAT_ID
+    if target_id:
         try:
-            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": text}, timeout=10)
+            requests.post(
+                URL + "sendMessage",
+                json={"chat_id": target_id, "text": text},
+                timeout=10
+            )
         except Exception as e:
             print(f"Send failed: {e}")
+
+
+def get_twelvedata_key():
+    return os.environ.get("TWELVEDATA_KEY", "").strip()
+
 
 def get_live_price(max_age_sec=900):
     now_ts = time.time()
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    td_key = os.environ.get("TWELVEDATA_KEY", "").strip()
+    td_key = get_twelvedata_key()
 
-    # 1. Primary: Twelve Data XAU/USD (if configured in environment)
+    # 1. Primary: Twelve Data XAU/USD spot price
     if td_key:
         try:
             r = requests.get(
-                f"https://api.twelvedata.com/price?symbol=XAU/USD&apikey={td_key}",
-                timeout=10
+                "https://api.twelvedata.com/price",
+                params={"symbol": "XAU/USD", "apikey": td_key},
+                timeout=10,
+                headers=headers
             )
+            r.raise_for_status()
             data = r.json()
-            if "price" in data:
+            if "price" in data and data["price"] is not None:
                 val = float(data["price"])
                 save_price_cache(val, now_ts)
                 return val
+            else:
+                print(f"TwelveData price response without price: {data}")
         except Exception as e:
             print(f"TwelveData price failed: {e}")
 
-    # 2. Secondary: Yahoo Finance chart meta price across query1/query2
+    # 2. Secondary: Yahoo Finance chart meta price
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         for sym in ("GC=F", "XAUUSD=X"):
             try:
@@ -125,16 +153,16 @@ def get_live_price(max_age_sec=900):
                 r = requests.get(url, timeout=10, headers=headers)
                 r.raise_for_status()
                 data = r.json()
-                price = data["chart"]["result"][0]["meta"]["regularMarketPrice"]
+                price = data["chart"]["result"][0]["meta"].get("regularMarketPrice")
                 if price is not None:
                     val = float(price)
                     save_price_cache(val, now_ts)
                     return val
             except Exception as e:
-                print(f"price fetch failed ({host}/{sym}): {e}")
+                print(f"Yahoo price failed ({host}/{sym}): {e}")
 
-    # 3. Fallback: Latest candle close from chart data
-    for interval in ("5m", "1h"):
+    # 3. Fallback: Latest candle close from available chart data
+    for interval in ("5m", "1h", "15m"):
         try:
             df = get_data(interval, limit=5)
             if df is not None and not df.empty:
@@ -142,17 +170,75 @@ def get_live_price(max_age_sec=900):
                 save_price_cache(val, now_ts)
                 return val
         except Exception as e:
-            print(f"candle price fallback failed ({interval}): {e}")
+            print(f"Candle price fallback failed ({interval}): {e}")
 
     # 4. Last resort: Disk-cached price within max_age_sec
     cache = load_price_cache()
-    if cache.get("price") is not None and (now_ts - cache.get("ts", 0)) <= max_age_sec:
+    if cache.get("price") is not None and (now_ts - float(cache.get("ts", 0))) <= max_age_sec:
         return float(cache["price"])
 
     return None
 
+
+def _get_twelvedata_candles(interval, limit=100, td_key=""):
+    td_interval_map = {
+        "1m": "1min",
+        "5m": "5min",
+        "15m": "15min",
+        "1h": "1h",
+        "4h": "4h",
+        "1d": "1day"
+    }
+    td_interval = td_interval_map.get(interval)
+    if not td_key or not td_interval:
+        return None
+
+    try:
+        r = requests.get(
+            "https://api.twelvedata.com/time_series",
+            params={
+                "symbol": "XAU/USD",
+                "interval": td_interval,
+                "outputsize": min(max(int(limit), 20), 500),
+                "apikey": td_key
+            },
+            timeout=12
+        )
+        r.raise_for_status()
+        data = r.json()
+        values = data.get("values")
+        if not values:
+            print(f"TwelveData time_series empty/error ({interval}): {data}")
+            return None
+
+        rows = []
+        for item in reversed(values):
+            dt_str = item.get("datetime", "")
+            try:
+                ts = datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+            except ValueError:
+                ts = datetime.strptime(dt_str, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+            rows.append({
+                "timestamp": ts,
+                "open": float(item["open"]),
+                "high": float(item["high"]),
+                "low": float(item["low"]),
+                "close": float(item["close"]),
+                "volume": float(item.get("volume") or 0.0)
+            })
+
+        df = pd.DataFrame(rows).dropna().tail(limit).reset_index(drop=True)
+        return df if not df.empty else None
+    except Exception as e:
+        print(f"TwelveData get_data failed ({interval}): {e}")
+        return None
+
+
 def get_data(interval, limit=100):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+    # 1. Try Yahoo Finance across query1/query2
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         try:
             url = f"https://{host}/v8/finance/chart/GC=F?interval={interval}&range=5d"
@@ -170,23 +256,31 @@ def get_data(interval, limit=100):
                 "close": quotes["close"],
                 "volume": quotes["volume"]
             })
-            df = df.dropna()
-            df = df.tail(limit)
+            df = df.dropna().tail(limit).reset_index(drop=True)
             if not df.empty:
                 return df
         except Exception as e:
             print(f"get_data failed ({host}/{interval}): {e}")
+
+    # 2. Fallback to Twelve Data candles if API key is configured
+    td_key = get_twelvedata_key()
+    if td_key:
+        return _get_twelvedata_candles(interval, limit=limit, td_key=td_key)
+
     return None
+
 
 def get_last_closed_bar(df, interval_seconds):
     now_ts = datetime.now(timezone.utc).timestamp()
     last_bar_ts = float(df.iloc[-1]["timestamp"])
-    if now_ts >= (last_bar_ts + interval_seconds):
-        return df.iloc[-1]
-    return df.iloc[-2]
+    if len(df) >= 2 and now_ts < (last_bar_ts + interval_seconds):
+        return df.iloc[-2]
+    return df.iloc[-1]
+
 
 def calculate_ema(series, period):
     return series.ewm(span=period, adjust=False).mean()
+
 
 def calculate_macd(df):
     ema12 = calculate_ema(df['close'], 12)
@@ -195,33 +289,36 @@ def calculate_macd(df):
     signal_line = macd_line.ewm(span=9, adjust=False).mean()
     return macd_line, signal_line
 
+
 def calculate_rsi(series, period=14):
     delta = series.diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
-    rs = gain / loss
+    gain = (delta.where(delta > 0, 0.0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0.0)).rolling(window=period).mean()
+    rs = gain / loss.replace(0, pd.NA)
     rsi = 100 - (100 / (1 + rs))
-    return rsi
+    return rsi.fillna(50.0)
+
 
 def calculate_atr(df, period=14):
     high_low = df['high'] - df['low']
-    high_close = abs(df['high'] - df['close'].shift())
-    low_close = abs(df['low'] - df['close'].shift())
+    high_close = (df['high'] - df['close'].shift()).abs()
+    low_close = (df['low'] - df['close'].shift()).abs()
     tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
     atr = tr.rolling(window=period).mean()
     return atr
 
+
 def is_trading_session():
     now_utc = datetime.now(timezone.utc)
     hour = now_utc.hour
-    if 7 <= hour < 22:
-        return True
-    return False
+    return 7 <= hour < 22
+
 
 def check_1h_trend():
     df_1h = get_data("1h", 100)
     if df_1h is None or len(df_1h) < 20:
         return "WAIT", get_live_price(), None, None, None
+
     df_1h['ema5'] = calculate_ema(df_1h['close'], 5)
     df_1h['ema8'] = calculate_ema(df_1h['close'], 8)
     df_1h['ema13'] = calculate_ema(df_1h['close'], 13)
@@ -232,7 +329,10 @@ def check_1h_trend():
     df_1h['atr'] = calculate_atr(df_1h, 14)
 
     closed = get_last_closed_bar(df_1h, 3600)
-    price = get_live_price() or float(closed['close'])
+    price = get_live_price()
+    if price is None and pd.notna(closed['close']):
+        price = float(closed['close'])
+
     rsi = float(closed['rsi']) if pd.notna(closed['rsi']) else 50.0
     atr = float(closed['atr']) if pd.notna(closed['atr']) else 2.0
     ema_spread = abs(float(closed['ema5']) - float(closed['ema13']))
@@ -257,11 +357,13 @@ def check_1h_trend():
     else:
         return "WAIT", price, rsi, atr, ema_spread
 
+
 def check_pullback(trend):
     df_15m = get_data("15m", 100)
     df_5m = get_data("5m", 100)
     if df_15m is None or df_5m is None or len(df_15m) < 20 or len(df_5m) < 20:
         return False, None, None, None, None
+
     for df in [df_15m, df_5m]:
         df['ema5'] = calculate_ema(df['close'], 5)
         df['ema8'] = calculate_ema(df['close'], 8)
@@ -281,30 +383,22 @@ def check_pullback(trend):
 
     ai = load_ai()
     tighten = ai.get("learned", {}).get("tighten", False)
-    if tighten:
-        distance = max(1.2, atr * 0.35)
-    else:
-        distance = max(1.5, atr * 0.5)
+    distance = max(1.2, atr * 0.35) if tighten else max(1.5, atr * 0.5)
 
-    if trend == "BUY":
-        near_ema = (
-            abs(price - ema8_15m) < distance
-            or abs(price - ema13_15m) < distance
-            or abs(price - ema8_5m) < distance
-            or abs(price - ema13_5m) < distance
-        )
-        if near_ema and rsi_15m > 50:
-            return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
-    elif trend == "SELL":
-        near_ema = (
-            abs(price - ema8_15m) < distance
-            or abs(price - ema13_15m) < distance
-            or abs(price - ema8_5m) < distance
-            or abs(price - ema13_5m) < distance
-        )
-        if near_ema and rsi_15m < 50:
-            return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
+    near_ema = (
+        abs(price - ema8_15m) < distance
+        or abs(price - ema13_15m) < distance
+        or abs(price - ema8_5m) < distance
+        or abs(price - ema13_5m) < distance
+    )
+
+    if trend == "BUY" and near_ema and rsi_15m > 50:
+        return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
+    elif trend == "SELL" and near_ema and rsi_15m < 50:
+        return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
+
     return False, ema13_15m, price, "No pullback yet", atr
+
 
 def record_signal(trend, price, rsi=None, atr=None, ema_spread=None):
     ai = load_ai()
@@ -322,6 +416,7 @@ def record_signal(trend, price, rsi=None, atr=None, ema_spread=None):
     if len(ai["signals"]) > 200:
         ai["signals"] = ai["signals"][-200:]
     save_ai(ai)
+
 
 def update_ai_learning(result):
     ai = load_ai()
@@ -373,6 +468,7 @@ def update_ai_learning(result):
     save_ai(ai)
     return ai["learned"]
 
+
 def check_trading():
     while True:
         try:
@@ -399,64 +495,115 @@ def check_trading():
                 print("Price None, skipping")
                 time.sleep(300)
                 continue
+
             signal_only = settings.get("signal_only", False)
+            rsi_str = f"{rsi:.1f}" if rsi is not None else "N/A"
+            atr_str = f"{atr:.2f}" if atr is not None else "N/A"
+
             if trend in ["BUY", "SELL"]:
                 entry, sl_price, price2, reason, atr2 = check_pullback(trend)
-                if entry:
+                if entry and price2 is not None:
                     record_signal(trend, price2, rsi=rsi, atr=atr2 if atr2 else atr, ema_spread=ema_spread)
-                    atr_val = atr2 if atr2 else 2.0
+                    atr_val = atr2 if atr2 else (atr if atr else 2.0)
                     sl_dist = atr_val * 1.5
                     tp_dist = sl_dist * 2.5
-                    sl_pips = abs(price2 - (price2 - sl_dist if trend == "BUY" else price2 + sl_dist)) * 10
-                    tp_pips = abs((price2 + tp_dist if trend == "BUY" else price2 - tp_dist) - price2) * 10
+                    sl_pips = sl_dist * 10
+                    tp_pips = tp_dist * 10
                     if trend == "BUY":
                         sl = price2 - sl_dist
                         tp = price2 + tp_dist
-                        msg = f"BUY SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f} ({sl_pips:.1f} pips)\nTP: {tp:.2f} ({tp_pips:.1f} pips)\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend BUY + {reason}!\n\nAfter trade, send /win or /loss!"
-                        send_msg(msg)
+                        msg = (
+                            f"BUY SIGNAL! XAUUSD CFD\n"
+                            f"Price: {price2:.2f}\n"
+                            f"SL: {sl:.2f} ({sl_pips:.1f} pips)\n"
+                            f"TP: {tp:.2f} ({tp_pips:.1f} pips)\n"
+                            f"Lot: 0.01 RR 1:2.5\n"
+                            f"ATR: {atr_val:.2f} RSI: {rsi_str}\n"
+                            f"1H Trend BUY + {reason}!\n\n"
+                            f"After trade, send /win or /loss!"
+                        )
                     else:
                         sl = price2 + sl_dist
                         tp = price2 - tp_dist
-                        msg = f"SELL SIGNAL! XAUUSD CFD\nPrice: {price2:.2f}\nSL: {sl:.2f} ({sl_pips:.1f} pips)\nTP: {tp:.2f} ({tp_pips:.1f} pips)\nLot: 0.01 RR 1:2.5\nATR: {atr_val:.2f} RSI: {rsi:.1f}\n1H Trend SELL + {reason}!\n\nAfter trade, send /win or /loss!"
-                        send_msg(msg)
-                else:
-                    if not signal_only:
-                        msg = f"Trend: {trend} - Price: {price:.2f} RSI: {rsi:.1f} ATR: {atr:.2f}\n1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M..."
-                        send_msg(msg)
-            else:
-                if not signal_only:
-                    msg = f"Trend: WAIT - Price: {price:.2f} RSI: {rsi:.1f}\n1H Trend not clear, waiting..."
+                        msg = (
+                            f"SELL SIGNAL! XAUUSD CFD\n"
+                            f"Price: {price2:.2f}\n"
+                            f"SL: {sl:.2f} ({sl_pips:.1f} pips)\n"
+                            f"TP: {tp:.2f} ({tp_pips:.1f} pips)\n"
+                            f"Lot: 0.01 RR 1:2.5\n"
+                            f"ATR: {atr_val:.2f} RSI: {rsi_str}\n"
+                            f"1H Trend SELL + {reason}!\n\n"
+                            f"After trade, send /win or /loss!"
+                        )
                     send_msg(msg)
+                elif not signal_only:
+                    msg = (
+                        f"Trend: {trend} - Price: {price:.2f} RSI: {rsi_str} ATR: {atr_str}\n"
+                        f"1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M..."
+                    )
+                    send_msg(msg)
+            elif not signal_only:
+                msg = f"Trend: WAIT - Price: {price:.2f} RSI: {rsi_str}\n1H Trend not clear, waiting..."
+                send_msg(msg)
         except Exception as e:
             print(f"check_trading error: {e}")
         time.sleep(300)
+
 
 @app.route('/')
 def home():
     return "Bot is alive! Shadowbot XAUUSD CFD trading bot running!"
 
+
 @app.route('/webhook', methods=['POST'])
 def webhook():
     global CHAT_ID
-    data = request.get_json()
-    if data and 'message' in data:
-        new_chat_id = data['message']['chat']['id']
+    data = request.get_json(silent=True) or {}
+    if 'message' in data:
+        msg_obj = data['message']
+        new_chat_id = msg_obj['chat']['id']
         if new_chat_id != CHAT_ID:
             CHAT_ID = new_chat_id
             save_chat_id(CHAT_ID)
-        text = data['message'].get('text', '')
+
+        text = (msg_obj.get('text') or '').strip()
         tracker = load_tracker()
+
         if text == '/start':
-            reply = "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: 1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback to 8/13 EMA + ATR SL/TP + London/NY session!\n\nCommands:\n/status - Price & Trend\n/winrate - Win rate tracker\n/win - Record win (+2.5R)\n/loss - Record loss (-1R)\n/learn - AI learning\n/history - Last signals\n/stop - Stop checking\n/startcheck - Start checking again\n/signalonly - Only send BUY/SELL\n/all - Send everything\n/reset - Reset tracker"
+            reply = (
+                "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: "
+                "1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback to 8/13 EMA + ATR SL/TP + London/NY session!\n\n"
+                "Commands:\n"
+                "/status - Price & Trend\n"
+                "/debugprice - Check price feed status\n"
+                "/winrate - Win rate tracker\n"
+                "/win - Record win (+2.5R)\n"
+                "/loss - Record loss (-1R)\n"
+                "/learn - AI learning\n"
+                "/history - Last signals\n"
+                "/stop - Stop checking\n"
+                "/startcheck - Start checking again\n"
+                "/signalonly - Only send BUY/SELL\n"
+                "/all - Send everything\n"
+                "/reset - Reset tracker"
+            )
         elif text == '/status':
             trend, price, rsi, atr, _ = check_1h_trend()
             session = "London/NY Open" if is_trading_session() else "Outside Session"
-            if price:
+            if price is not None:
                 rsi_str = f"{rsi:.1f}" if rsi is not None else "N/A"
                 atr_str = f"{atr:.2f}" if atr is not None else "N/A"
-                reply = f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi_str} ATR: {atr_str}\nSession: {session}\nWaiting for pullback to 8/13 EMA on 15M/5M..."
+                reply = (
+                    f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi_str} ATR: {atr_str}\n"
+                    f"Session: {session}\n"
+                    f"Waiting for pullback to 8/13 EMA on 15M/5M..."
+                )
             else:
                 reply = "Price is not available at the moment, but the bot is working! Please try again in 1 minute!"
+        elif text == '/debugprice':
+            td_set = bool(get_twelvedata_key())
+            p = get_live_price()
+            reply = f"TWELVEDATA_KEY set: {td_set}\nLive price result: {p}"
         elif text == '/win':
             tracker["wins"] += 1
             tracker["total_pnl_r"] += 2.5
@@ -465,7 +612,11 @@ def webhook():
             learned = update_ai_learning("WIN")
             total = tracker["wins"] + tracker["losses"]
             win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
-            reply = f"WIN recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R\nAI Learn: BUY {learned['buy_winrate']:.1f}% SELL {learned['sell_winrate']:.1f}%"
+            reply = (
+                f"WIN recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} "
+                f"Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R\n"
+                f"AI Learn: BUY {learned['buy_winrate']:.1f}% SELL {learned['sell_winrate']:.1f}%"
+            )
         elif text == '/loss':
             tracker["losses"] += 1
             tracker["total_pnl_r"] -= 1
@@ -474,10 +625,12 @@ def webhook():
             learned = update_ai_learning("LOSS")
             total = tracker["wins"] + tracker["losses"]
             win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
-            tighten_msg = ""
-            if learned.get("tighten"):
-                tighten_msg = "\nAI has tightened the filter due to 3 losses in a row!"
-            reply = f"LOSS recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R\nAI Learn: BUY {learned['buy_winrate']:.1f}% SELL {learned['sell_winrate']:.1f}%{tighten_msg}"
+            tighten_msg = "\nAI has tightened the filter due to 3 losses in a row!" if learned.get("tighten") else ""
+            reply = (
+                f"LOSS recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} "
+                f"Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R\n"
+                f"AI Learn: BUY {learned['buy_winrate']:.1f}% SELL {learned['sell_winrate']:.1f}%{tighten_msg}"
+            )
         elif text == '/winrate':
             total = tracker["wins"] + tracker["losses"]
             if total == 0:
@@ -485,7 +638,15 @@ def webhook():
             else:
                 win_rate = tracker["wins"] / total * 100
                 status = "profitable!" if win_rate > 28.6 else "need more wins!"
-                reply = f"Win Rate Tracker\nWins: {tracker['wins']}\nLosses: {tracker['losses']}\nTotal Trades: {total}\nWin Rate: {win_rate:.1f}%\nTotal PnL: {tracker['total_pnl_r']:.1f}R\n\nBreakeven need 28.6% - You are {status}"
+                reply = (
+                    f"Win Rate Tracker\n"
+                    f"Wins: {tracker['wins']}\n"
+                    f"Losses: {tracker['losses']}\n"
+                    f"Total Trades: {total}\n"
+                    f"Win Rate: {win_rate:.1f}%\n"
+                    f"Total PnL: {tracker['total_pnl_r']:.1f}R\n\n"
+                    f"Breakeven need 28.6% - You are {status}"
+                )
         elif text == '/learn':
             ai = load_ai()
             learned = ai.get("learned", {})
@@ -499,7 +660,17 @@ def webhook():
             bad_hours = learned.get('bad_hours', [])
             tighten_text = "YES - Strict mode" if tighten else "NO - Normal mode"
             bad_hours_text = ", ".join([f"{h:02d}:00 UTC" for h in bad_hours]) if bad_hours else "None yet"
-            reply = f"AI Learning Report\n\nTotal Signals: {total_signals}\nPending: {pending}\nBUY Win Rate: {buy_wr:.1f}%\nSELL Win Rate: {sell_wr:.1f}%\nLoss Streak: {streak}\nTighten Filter: {tighten_text}\nAvoided Hours: {bad_hours_text}\n\nAI is learning from your wins and losses!"
+            reply = (
+                f"AI Learning Report\n\n"
+                f"Total Signals: {total_signals}\n"
+                f"Pending: {pending}\n"
+                f"BUY Win Rate: {buy_wr:.1f}%\n"
+                f"SELL Win Rate: {sell_wr:.1f}%\n"
+                f"Loss Streak: {streak}\n"
+                f"Tighten Filter: {tighten_text}\n"
+                f"Avoided Hours: {bad_hours_text}\n\n"
+                f"AI is learning from your wins and losses!"
+            )
         elif text == '/history':
             ai = load_ai()
             signals = ai.get("signals", [])[-10:]
@@ -543,11 +714,11 @@ def webhook():
             reply = "Tracker + AI have been reset! Start fresh!"
         else:
             reply = f"You said: {text}"
-        try:
-            requests.post(URL + "sendMessage", json={"chat_id": CHAT_ID, "text": reply}, timeout=10)
-        except Exception as e:
-            print(f"Webhook reply failed: {e}")
+
+        send_msg(reply, chat_id=new_chat_id)
+
     return "ok", 200
+
 
 if __name__ == '__main__':
     threading.Thread(target=check_trading, daemon=True).start()
