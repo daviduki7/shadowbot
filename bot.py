@@ -319,7 +319,8 @@ def calculate_macd(df):
 def calculate_rsi(series, period=14):
     delta = series.diff()
     gain = (delta.where(delta > 0, 0.0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0.0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0.0)).rolling(window=period).mean
+()
     rs = gain / loss.replace(0, pd.NA)
     rsi = 100 - (100 / (1 + rs))
     return rsi.fillna(50.0)
@@ -479,7 +480,6 @@ def check_pullback(trend):
         or abs(price - ema13_5m) < distance
     )
 
-    # Confirmation strictly on the 5-minute timeframe
     confirmed_5m, pattern_5m = check_candle_confirmation(df_5m, trend, 300)
 
     if trend == "BUY" and near_ema and rsi_15m > 50 and confirmed_5m:
@@ -596,7 +596,6 @@ def check_trading():
                     record_signal(trend, price2, rsi=rsi, atr=atr2 if atr2 else atr, ema_spread=ema_spread)
                     atr_val = atr2 if atr2 else (atr if atr else 2.0)
                     sl_dist = atr_val * 1.5
-                                   tp_dist = sl_dist * 2.5
                     tp_dist = sl_dist * 2.5
                     sl_pips = sl_dist * 10
                     tp_pips = tp_dist * 10
