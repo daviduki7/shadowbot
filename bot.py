@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 app = Flask(__name__)
 
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAECM77NYQCbGteoyq3zcG7iNMhqCsMOEQ4").strip()
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 URL = f"https://api.telegram.org/bot{TOKEN}/" if TOKEN else ""
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
 
@@ -38,7 +38,7 @@ def save_chat_id(chat_id):
         with open(CHAT_ID_FILE, "w") as f:
             json.dump({"chat_id": int(chat_id)}, f)
     except Exception as e:
-        print(f"Save chat_id failed: {e}")
+        print(f"Save chat_id failed: {e}", flush=True)
 
 
 CHAT_ID = load_chat_id()
@@ -123,12 +123,12 @@ def save_price_cache(price, ts):
         with open(PRICE_CACHE_FILE, "w") as f:
             json.dump({"price": float(price), "ts": float(ts)}, f)
     except Exception as e:
-        print(f"Save price cache failed: {e}")
+        print(f"Save price cache failed: {e}", flush=True)
 
 
 def send_msg(text, chat_id=None):
     if not TOKEN or not URL:
-        print("Send failed: TELEGRAM_TOKEN is not set")
+        print("Send failed: TELEGRAM_TOKEN is not set", flush=True)
         return
     target_id = chat_id if chat_id is not None else CHAT_ID
     if target_id and is_authorized_sender(int(target_id), int(target_id)):
@@ -139,7 +139,7 @@ def send_msg(text, chat_id=None):
                 timeout=10
             )
         except Exception as e:
-            print(f"Send failed: {e}")
+            print(f"Send failed: {e}", flush=True)
 
 
 def get_twelvedata_key():
@@ -167,9 +167,9 @@ def get_live_price(max_age_sec=900):
                 save_price_cache(val, now_ts)
                 return val
             else:
-                print(f"TwelveData price response without price: {data}")
+                print(f"TwelveData price response without price: {data}", flush=True)
         except Exception as e:
-            print(f"TwelveData price failed: {e}")
+            print(f"TwelveData price failed: {e}", flush=True)
 
     # 2. Secondary: Yahoo Finance chart meta price across query1/query2
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
@@ -185,7 +185,7 @@ def get_live_price(max_age_sec=900):
                     save_price_cache(val, now_ts)
                     return val
             except Exception as e:
-                print(f"Yahoo price failed ({host}/{sym}): {e}")
+                print(f"Yahoo price failed ({host}/{sym}): {e}", flush=True)
 
     # 3. Fallback: Latest candle close from available chart data
     for interval in ("5m", "1h", "15m"):
@@ -196,7 +196,7 @@ def get_live_price(max_age_sec=900):
                 save_price_cache(val, now_ts)
                 return val
         except Exception as e:
-            print(f"Candle price fallback failed ({interval}): {e}")
+            print(f"Candle price fallback failed ({interval}): {e}", flush=True)
 
     # 4. Last resort: Disk-cached price within max_age_sec
     cache = load_price_cache()
@@ -234,7 +234,7 @@ def _get_twelvedata_candles(interval, limit=100, td_key=""):
         data = r.json()
         values = data.get("values")
         if not values:
-            print(f"TwelveData time_series empty/error ({interval}): {data}")
+            print(f"TwelveData time_series empty/error ({interval}): {data}", flush=True)
             return None
 
         rows = []
@@ -257,7 +257,7 @@ def _get_twelvedata_candles(interval, limit=100, td_key=""):
         df = pd.DataFrame(rows).dropna().tail(limit).reset_index(drop=True)
         return df if not df.empty else None
     except Exception as e:
-        print(f"TwelveData get_data failed ({interval}): {e}")
+        print(f"TwelveData get_data failed ({interval}): {e}", flush=True)
         return None
 
 
@@ -286,7 +286,7 @@ def get_data(interval, limit=100):
             if not df.empty:
                 return df
         except Exception as e:
-            print(f"get_data failed ({host}/{interval}): {e}")
+            print(f"get_data failed ({host}/{interval}): {e}", flush=True)
 
     # 2. Fallback to Twelve Data candles if API key is configured
     td_key = get_twelvedata_key()
@@ -338,6 +338,67 @@ def is_trading_session():
     now_utc = datetime.now(timezone.utc)
     hour = now_utc.hour
     return 7 <= hour < 22
+
+
+def check_candle_confirmation(df, trend, interval_seconds=300):
+    now_ts = datetime.now(timezone.utc).timestamp()
+    last_bar_ts = float(df.iloc[-1]["timestamp"])
+    if len(df) >= 3 and now_ts < (last_bar_ts + interval_seconds):
+        curr = df.iloc[-2]
+        prev = df.iloc[-3]
+        vol_slice = df.iloc[-22:-2]["volume"]
+    elif len(df) >= 2:
+        curr = df.iloc[-1]
+        prev = df.iloc[-2]
+        vol_slice = df.iloc[-21:-1]["volume"]
+    else:
+        return False, "Not enough bars"
+
+    o, h, l, c = float(curr["open"]), float(curr["high"]), float(curr["low"]), float(curr["close"])
+    po, pc = float(prev["open"]), float(prev["close"])
+
+    total_range = h - l
+    if total_range <= 0:
+        return False, "Zero range candle"
+
+    body = abs(c - o)
+    prev_body = abs(pc - po)
+    upper_wick = h - max(o, c)
+    lower_wick = min(o, c) - l
+
+    curr_vol = float(curr.get("volume", 0) or 0)
+    avg_vol = float(vol_slice.mean()) if len(vol_slice) > 0 and pd.notna(vol_slice.mean()) else 0.0
+    if curr_vol > 0 and avg_vol > 0 and curr_vol < (avg_vol * 1.1):
+        return False, "Low candle volume"
+
+    prev_range = float(prev["high"]) - float(prev["low"])
+    prev_is_doji = prev_range > 0 and (prev_body <= 0.15 * prev_range)
+
+    if trend == "BUY":
+        bull_engulfing = (c > o) and (pc < po) and (c >= po) and (o <= pc) and (body > prev_body)
+        bull_pin = (lower_wick >= body * 2.0) and (lower_wick >= total_range * 0.55) and (c >= o)
+        doji_confirm = prev_is_doji and (c > o) and (c > float(prev["high"]))
+
+        if bull_engulfing:
+            return True, "Bullish Engulfing"
+        if bull_pin:
+            return True, "Bullish Pin Bar"
+        if doji_confirm:
+            return True, "Doji + Bullish Breakout"
+
+    elif trend == "SELL":
+        bear_engulfing = (c < o) and (pc > po) and (c <= po) and (o >= pc) and (body > prev_body)
+        bear_pin = (upper_wick >= body * 2.0) and (upper_wick >= total_range * 0.55) and (c <= o)
+        doji_confirm = prev_is_doji and (c < o) and (c < float(prev["low"]))
+
+        if bear_engulfing:
+            return True, "Bearish Engulfing"
+        if bear_pin:
+            return True, "Bearish Pin Bar"
+        if doji_confirm:
+            return True, "Doji + Bearish Breakdown"
+
+    return False, "No confirmation candle"
 
 
 def check_1h_trend():
@@ -418,12 +479,15 @@ def check_pullback(trend):
         or abs(price - ema13_5m) < distance
     )
 
-    if trend == "BUY" and near_ema and rsi_15m > 50:
-        return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
-    elif trend == "SELL" and near_ema and rsi_15m < 50:
-        return True, ema13_15m, price, "15M/5M Closed-Bar Pullback + RSI OK", atr
+    # Confirmation strictly on the 5-minute timeframe
+    confirmed_5m, pattern_5m = check_candle_confirmation(df_5m, trend, 300)
 
-    return False, ema13_15m, price, "No pullback yet", atr
+    if trend == "BUY" and near_ema and rsi_15m > 50 and confirmed_5m:
+        return True, ema13_15m, price, f"Pullback + 5M {pattern_5m} + RSI OK", atr
+    elif trend == "SELL" and near_ema and rsi_15m < 50 and confirmed_5m:
+        return True, ema13_15m, price, f"Pullback + 5M {pattern_5m} + RSI OK", atr
+
+    return False, ema13_15m, price, "No pullback/5M confirmation yet", atr
 
 
 def record_signal(trend, price, rsi=None, atr=None, ema_spread=None):
@@ -500,11 +564,11 @@ def check_trading():
         try:
             settings = load_settings()
             if not settings.get("running", True):
-                print("Bot stopped, skipping")
+                print("Bot stopped, skipping", flush=True)
                 time.sleep(300)
                 continue
             if not is_trading_session():
-                print("Outside London/NY session, skipping")
+                print("Outside London/NY session, skipping", flush=True)
                 time.sleep(300)
                 continue
 
@@ -512,13 +576,13 @@ def check_trading():
             bad_hours = ai.get("learned", {}).get("bad_hours", [])
             current_hour_utc = datetime.now(timezone.utc).hour
             if current_hour_utc in bad_hours:
-                print(f"Skipping low-winrate UTC hour {current_hour_utc}")
+                print(f"Skipping low-winrate UTC hour {current_hour_utc}", flush=True)
                 time.sleep(300)
                 continue
 
             trend, price, rsi, atr, ema_spread = check_1h_trend()
             if price is None:
-                print("Price None, skipping")
+                print("Price None, skipping", flush=True)
                 time.sleep(300)
                 continue
 
@@ -532,7 +596,7 @@ def check_trading():
                     record_signal(trend, price2, rsi=rsi, atr=atr2 if atr2 else atr, ema_spread=ema_spread)
                     atr_val = atr2 if atr2 else (atr if atr else 2.0)
                     sl_dist = atr_val * 1.5
-                    tp_dist = sl_dist * 2.5
+                                   tp_dist = sl_dist * 2.5
                     sl_pips = sl_dist * 10
                     tp_pips = tp_dist * 10
                     if trend == "BUY":
@@ -565,30 +629,30 @@ def check_trading():
                 elif not signal_only:
                     msg = (
                         f"Trend: {trend} - Price: {price:.2f} RSI: {rsi_str} ATR: {atr_str}\n"
-                        f"1H Trend is {trend}, waiting for pullback to 8/13 EMA on 15M/5M..."
+                        f"1H Trend is {trend}, waiting for pullback + 5M candle confirmation..."
                     )
                     send_msg(msg)
             elif not signal_only:
                 msg = f"Trend: WAIT - Price: {price:.2f} RSI: {rsi_str}\n1H Trend not clear, waiting..."
                 send_msg(msg)
         except Exception as e:
-            print(f"check_trading error: {e}")
+            print(f"check_trading error: {e}", flush=True)
         time.sleep(300)
 
 
 def register_webhook():
     webhook_url = os.environ.get("WEBHOOK_URL", "https://shadowbot-1-s9zo.onrender.com/webhook").strip()
     if not TOKEN or not webhook_url:
-        print("Webhook skipped: missing TELEGRAM_TOKEN or WEBHOOK_URL")
+        print("Webhook skipped: missing TELEGRAM_TOKEN or WEBHOOK_URL", flush=True)
         return
     payload = {"url": webhook_url, "drop_pending_updates": False}
     if WEBHOOK_SECRET:
         payload["secret_token"] = WEBHOOK_SECRET
     try:
         r = requests.post(URL + "setWebhook", json=payload, timeout=10)
-        print("setWebhook response:", r.text)
+        print("setWebhook response:", r.text, flush=True)
     except Exception as e:
-        print("setWebhook error:", e)
+        print("setWebhook error:", e, flush=True)
 
 
 @app.route('/')
@@ -624,7 +688,7 @@ def webhook():
         if text == '/start':
             reply = (
                 "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: "
-                "1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback to 8/13 EMA + ATR SL/TP + London/NY session!\n\n"
+                "1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback + 5M candle confirmation + ATR SL/TP + London/NY session!\n\n"
                 "Commands:\n"
                 "/status - Price & Trend\n"
                 "/debugprice - Check price feed status\n"
@@ -648,7 +712,7 @@ def webhook():
                 reply = (
                     f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi_str} ATR: {atr_str}\n"
                     f"Session: {session}\n"
-                    f"Waiting for pullback to 8/13 EMA on 15M/5M..."
+                    f"Waiting for pullback + 5M candle confirmation..."
                 )
             else:
                 reply = "Price is not available at the moment, but the bot is working! Please try again in 1 minute!"
