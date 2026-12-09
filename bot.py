@@ -319,11 +319,11 @@ def calculate_macd(df):
 def calculate_rsi(series, period=14):
     delta = series.diff()
     gain = (delta.where(delta > 0, 0.0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0.0)).rolling(window=period).mean
-()
+    loss = (-delta.where(delta < 0, 0.0)).rolling(window=period).mean()
     rs = gain / loss.replace(0, pd.NA)
     rsi = 100 - (100 / (1 + rs))
     return rsi.fillna(50.0)
+
 
 
 def calculate_atr(df, period=14):
