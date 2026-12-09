@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 app = Flask(__name__)
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAECM77NYQCbGteoyq3zcG7iNMhqCsMOEQ4")
-
 URL = f"https://api.telegram.org/bot{TOKEN}/"
+
+DEFAULT_ALLOWED_ID = 8274694726
 
 CHAT_ID_FILE = "chat_id.json"
 TRACKER_FILE = "tracker.json"
@@ -24,20 +25,39 @@ def load_chat_id():
     try:
         with open(CHAT_ID_FILE, "r") as f:
             data = json.load(f)
-            return data.get("chat_id")
+            cid = data.get("chat_id")
+            return int(cid) if cid is not None else DEFAULT_ALLOWED_ID
     except Exception:
-        return None
+        return DEFAULT_ALLOWED_ID
 
 
 def save_chat_id(chat_id):
     try:
         with open(CHAT_ID_FILE, "w") as f:
-            json.dump({"chat_id": chat_id}, f)
+            json.dump({"chat_id": int(chat_id)}, f)
     except Exception as e:
         print(f"Save chat_id failed: {e}")
 
 
 CHAT_ID = load_chat_id()
+
+
+def get_allowed_chat_ids():
+    raw = os.environ.get("ALLOWED_CHAT_IDS", "").strip()
+    ids = set()
+    if raw:
+        for part in raw.split(","):
+            part = part.strip()
+            if part.lstrip("-").isdigit():
+                ids.add(int(part))
+    if not ids:
+        ids.add(DEFAULT_ALLOWED_ID)
+    return ids
+
+
+def is_authorized_sender(sender_chat_id, sender_user_id):
+    allowed = get_allowed_chat_ids()
+    return (sender_chat_id in allowed) or (sender_user_id in allowed)
 
 
 def load_tracker():
@@ -105,12 +125,12 @@ def save_price_cache(price, ts):
 
 
 def send_msg(text, chat_id=None):
-    target_id = chat_id or CHAT_ID
-    if target_id:
+    target_id = chat_id if chat_id is not None else CHAT_ID
+    if target_id and is_authorized_sender(int(target_id), int(target_id)):
         try:
             requests.post(
                 URL + "sendMessage",
-                json={"chat_id": target_id, "text": text},
+                json={"chat_id": int(target_id), "text": text},
                 timeout=10
             )
         except Exception as e:
@@ -146,7 +166,7 @@ def get_live_price(max_age_sec=900):
         except Exception as e:
             print(f"TwelveData price failed: {e}")
 
-    # 2. Secondary: Yahoo Finance chart meta price
+    # 2. Secondary: Yahoo Finance chart meta price across query1/query2
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         for sym in ("GC=F", "XAUUSD=X"):
             try:
@@ -562,17 +582,21 @@ def webhook():
     data = request.get_json(silent=True) or {}
     if 'message' in data:
         msg_obj = data['message']
-        new_chat_id = msg_obj['chat']['id']
-        if new_chat_id != CHAT_ID:
-            CHAT_ID = new_chat_id
+        sender_chat_id = int(msg_obj['chat']['id'])
+        sender_user_id = int(msg_obj.get('from', {}).get('id', sender_chat_id))
+
+        if not is_authorized_sender(sender_chat_id, sender_user_id):
+            return "ok", 200
+
+        if sender_chat_id != CHAT_ID:
+            CHAT_ID = sender_chat_id
             save_chat_id(CHAT_ID)
 
         text = (msg_obj.get('text') or '').strip()
         tracker = load_tracker()
 
         if text == '/start':
-            reply = (
-                "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: "
+            reply = (                "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: "
                 "1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback to 8/13 EMA + ATR SL/TP + London/NY session!\n\n"
                 "Commands:\n"
                 "/status - Price & Trend\n"
@@ -716,7 +740,7 @@ def webhook():
         else:
             reply = f"You said: {text}"
 
-        send_msg(reply, chat_id=new_chat_id)
+        send_msg(reply, chat_id=sender_chat_id)
 
     return "ok", 200
 
@@ -725,3 +749,5 @@ if __name__ == '__main__':
     threading.Thread(target=check_trading, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
+
+              
