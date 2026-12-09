@@ -597,6 +597,7 @@ def check_trading():
                     atr_val = atr2 if atr2 else (atr if atr else 2.0)
                     sl_dist = atr_val * 1.5
                                    tp_dist = sl_dist * 2.5
+                    tp_dist = sl_dist * 2.5
                     sl_pips = sl_dist * 10
                     tp_pips = tp_dist * 10
                     if trend == "BUY":
