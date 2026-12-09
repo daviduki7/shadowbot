@@ -9,9 +9,8 @@ from datetime import datetime, timezone
 
 app = Flask(__name__)
 
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAECM77NYQCbGteoyq3z
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAECM77NYQCbGteoyq3zcG7iNMhqCsMOEQ4")
 
-cG7iNMhqCsMOEQ4")
 URL = f"https://api.telegram.org/bot{TOKEN}/"
 
 CHAT_ID_FILE = "chat_id.json"
