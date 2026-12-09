@@ -4,13 +4,15 @@ import threading
 import time
 import os
 import json
+import hmac
 import pandas as pd
 from datetime import datetime, timezone
 
 app = Flask(__name__)
 
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAECM77NYQCbGteoyq3zcG7iNMhqCsMOEQ4")
-URL = f"https://api.telegram.org/bot{TOKEN}/"
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "9122406848:AAECM77NYQCbGteoyq3zcG7iNMhqCsMOEQ4").strip()
+URL = f"https://api.telegram.org/bot{TOKEN}/" if TOKEN else ""
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
 
 DEFAULT_ALLOWED_ID = 8274694726
 
@@ -125,6 +127,9 @@ def save_price_cache(price, ts):
 
 
 def send_msg(text, chat_id=None):
+    if not TOKEN or not URL:
+        print("Send failed: TELEGRAM_TOKEN is not set")
+        return
     target_id = chat_id if chat_id is not None else CHAT_ID
     if target_id and is_authorized_sender(int(target_id), int(target_id)):
         try:
@@ -571,183 +576,21 @@ def check_trading():
         time.sleep(300)
 
 
+def register_webhook():
+    webhook_url = os.environ.get("WEBHOOK_URL", "https://shadowbot-1-s9zo.onrender.com/webhook").strip()
+    if not TOKEN or not webhook_url:
+        print("Webhook skipped: missing TELEGRAM_TOKEN or WEBHOOK_URL")
+        return
+    payload = {"url": webhook_url, "drop_pending_updates": False}
+    if WEBHOOK_SECRET:
+        payload["secret_token"] = WEBHOOK_SECRET
+    try:
+        r = requests.post(URL + "setWebhook", json=payload, timeout=10)
+        print("setWebhook response:", r.text)
+    except Exception as e:
+        print("setWebhook error:", e)
+
+
 @app.route('/')
 def home():
-    return "Bot is alive! Shadowbot XAUUSD CFD trading bot running!"
-
-
-@app.route('/webhook', methods=['POST'])
-def webhook():
-    global CHAT_ID
-    data = request.get_json(silent=True) or {}
-    if 'message' in data:
-        msg_obj = data['message']
-        sender_chat_id = int(msg_obj['chat']['id'])
-        sender_user_id = int(msg_obj.get('from', {}).get('id', sender_chat_id))
-
-        if not is_authorized_sender(sender_chat_id, sender_user_id):
-            return "ok", 200
-
-        if sender_chat_id != CHAT_ID:
-            CHAT_ID = sender_chat_id
-            save_chat_id(CHAT_ID)
-
-        text = (msg_obj.get('text') or '').strip()
-        tracker = load_tracker()
-
-        if text == '/start':
-            reply = (                "Hello! I am Shadowbot XAUUSD CFD! I check your strategy every 5 minutes: "
-                "1H EMA 5/8/13 + MACD + RSI, then 15M/5M pullback to 8/13 EMA + ATR SL/TP + London/NY session!\n\n"
-                "Commands:\n"
-                "/status - Price & Trend\n"
-                "/debugprice - Check price feed status\n"
-                "/winrate - Win rate tracker\n"
-                "/win - Record win (+2.5R)\n"
-                "/loss - Record loss (-1R)\n"
-                "/learn - AI learning\n"
-                "/history - Last signals\n"
-                "/stop - Stop checking\n"
-                "/startcheck - Start checking again\n"
-                "/signalonly - Only send BUY/SELL\n"
-                "/all - Send everything\n"
-                "/reset - Reset tracker"
-            )
-        elif text == '/status':
-            trend, price, rsi, atr, _ = check_1h_trend()
-            session = "London/NY Open" if is_trading_session() else "Outside Session"
-            if price is not None:
-                rsi_str = f"{rsi:.1f}" if rsi is not None else "N/A"
-                atr_str = f"{atr:.2f}" if atr is not None else "N/A"
-                reply = (
-                    f"XAUUSD CFD Price now: {price:.2f} - 1H Trend: {trend} RSI: {rsi_str} ATR: {atr_str}\n"
-                    f"Session: {session}\n"
-                    f"Waiting for pullback to 8/13 EMA on 15M/5M..."
-                )
-            else:
-                reply = "Price is not available at the moment, but the bot is working! Please try again in 1 minute!"
-        elif text == '/debugprice':
-            td_set = bool(get_twelvedata_key())
-            p = get_live_price()
-            reply = f"TWELVEDATA_KEY set: {td_set}\nLive price result: {p}"
-        elif text == '/win':
-            tracker["wins"] += 1
-            tracker["total_pnl_r"] += 2.5
-            tracker["trades"].append("WIN")
-            save_tracker(tracker)
-            learned = update_ai_learning("WIN")
-            total = tracker["wins"] + tracker["losses"]
-            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
-            reply = (
-                f"WIN recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} "
-                f"Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R\n"
-                f"AI Learn: BUY {learned['buy_winrate']:.1f}% SELL {learned['sell_winrate']:.1f}%"
-            )
-        elif text == '/loss':
-            tracker["losses"] += 1
-            tracker["total_pnl_r"] -= 1
-            tracker["trades"].append("LOSS")
-            save_tracker(tracker)
-            learned = update_ai_learning("LOSS")
-            total = tracker["wins"] + tracker["losses"]
-            win_rate = (tracker["wins"] / total * 100) if total > 0 else 0
-            tighten_msg = "\nAI has tightened the filter due to 3 losses in a row!" if learned.get("tighten") else ""
-            reply = (
-                f"LOSS recorded! Wins: {tracker['wins']} Losses: {tracker['losses']} "
-                f"Win Rate: {win_rate:.1f}% Total: {tracker['total_pnl_r']:.1f}R\n"
-                f"AI Learn: BUY {learned['buy_winrate']:.1f}% SELL {learned['sell_winrate']:.1f}%{tighten_msg}"
-            )
-        elif text == '/winrate':
-            total = tracker["wins"] + tracker["losses"]
-            if total == 0:
-                reply = "No trades yet! Wait for a signal, then send /win or /loss after the trade!"
-            else:
-                win_rate = tracker["wins"] / total * 100
-                status = "profitable!" if win_rate > 28.6 else "need more wins!"
-                reply = (
-                    f"Win Rate Tracker\n"
-                    f"Wins: {tracker['wins']}\n"
-                    f"Losses: {tracker['losses']}\n"
-                    f"Total Trades: {total}\n"
-                    f"Win Rate: {win_rate:.1f}%\n"
-                    f"Total PnL: {tracker['total_pnl_r']:.1f}R\n\n"
-                    f"Breakeven need 28.6% - You are {status}"
-                )
-        elif text == '/learn':
-            ai = load_ai()
-            learned = ai.get("learned", {})
-            signals = ai.get("signals", [])
-            total_signals = len(signals)
-            pending = len([s for s in signals if s["result"] == "PENDING"])
-            buy_wr = learned.get('buy_winrate', 0)
-            sell_wr = learned.get('sell_winrate', 0)
-            streak = learned.get('streak_loss', 0)
-            tighten = learned.get('tighten', False)
-            bad_hours = learned.get('bad_hours', [])
-            tighten_text = "YES - Strict mode" if tighten else "NO - Normal mode"
-            bad_hours_text = ", ".join([f"{h:02d}:00 UTC" for h in bad_hours]) if bad_hours else "None yet"
-            reply = (
-                f"AI Learning Report\n\n"
-                f"Total Signals: {total_signals}\n"
-                f"Pending: {pending}\n"
-                f"BUY Win Rate: {buy_wr:.1f}%\n"
-                f"SELL Win Rate: {sell_wr:.1f}%\n"
-                f"Loss Streak: {streak}\n"
-                f"Tighten Filter: {tighten_text}\n"
-                f"Avoided Hours: {bad_hours_text}\n\n"
-                f"AI is learning from your wins and losses!"
-            )
-        elif text == '/history':
-            ai = load_ai()
-            signals = ai.get("signals", [])[-10:]
-            if not signals:
-                reply = "No signals yet! Wait for the bot to send a signal!"
-            else:
-                lines = "\n".join([f"{s['time']} - {s['trend']} @ {s['price']:.2f} - {s['result']}" for s in signals])
-                reply = f"Last 10 Signals:\n{lines}"
-        elif text == '/stop':
-            s = load_settings()
-            s["running"] = False
-            save_settings(s)
-            reply = "Bot has STOPPED checking! Send /startcheck to start again!"
-        elif text == '/startcheck':
-            s = load_settings()
-            s["running"] = True
-            save_settings(s)
-            reply = "Bot has STARTED checking again! It will check every 5 minutes!"
-        elif text == '/signalonly':
-            s = load_settings()
-            s["signal_only"] = True
-            save_settings(s)
-            reply = "Signal Only Mode ON! Bot will only send BUY/SELL, it will not send WAIT price again!"
-        elif text == '/all':
-            s = load_settings()
-            s["signal_only"] = False
-            save_settings(s)
-            reply = "All Mode ON! Bot will send everything again - WAIT + BUY/SELL!"
-        elif text == '/reset':
-            save_tracker({"wins": 0, "losses": 0, "total_pnl_r": 0.0, "trades": []})
-            save_ai({
-                "signals": [],
-                "learned": {
-                    "buy_winrate": 0,
-                    "sell_winrate": 0,
-                    "streak_loss": 0,
-                    "tighten": False,
-                    "bad_hours": []
-                }
-            })
-            reply = "Tracker + AI have been reset! Start fresh!"
-        else:
-            reply = f"You said: {text}"
-
-        send_msg(reply, chat_id=sender_chat_id)
-
-    return "ok", 200
-
-
-if __name__ == '__main__':
-    threading.Thread(target=check_trading, daemon=True).start()
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host='0.0.0.0', port=port)
-
-              
+    ret
